@@ -140,6 +140,38 @@ def test_scenario_workbench_fails_closed_without_verification(serve_dashboard, m
         run_integrity._status_cache.clear()
 
 
+def test_presentation_deck_renders_every_slide_with_published_values(serve_dashboard):
+    """The customer deck must render from the snapshot and carry the limitations, not just value."""
+    from pipeline.run_integrity import ROOT as REPO_ROOT, published_snapshot_status
+
+    status = published_snapshot_status()
+    if not status["ready"]:
+        pytest.skip("no verified published snapshot in this working copy")
+    if not (REPO_ROOT / "dashboard" / status["snapshot"] / "cleaning_scenarios.json").is_file():
+        pytest.skip("cleaning_scenarios.json not in the published snapshot yet")
+
+    app_html = _dump_dom(serve_dashboard + "deck.html", root_id="app")
+    assert app_html.count('class="slide') >= 7
+    for anchor in ("5 อันดับแรกที่ควรจัดการ", "ล้างสองตัวไม่ได้ผลเท่ากับผลของตัวหนึ่งบวกตัวหนึ่ง",
+                   "สิ่งที่ระบบยัง", "INVESTIGATE — DO NOT SCHEDULE"):
+        assert anchor in app_html, anchor
+    assert "°C" in app_html and "M ฿" in app_html
+    assert "ไม่พบ snapshot ที่ตรวจสอบได้" not in app_html
+
+
+def test_presentation_deck_fails_closed_without_verification(serve_dashboard, monkeypatch, tmp_path):
+    from pipeline import run_integrity
+
+    monkeypatch.setattr(run_integrity, "POINTER", tmp_path / "current_snapshot.json")
+    run_integrity._status_cache.clear()
+    try:
+        app_html = _dump_dom(serve_dashboard + "deck.html", root_id="app")
+        assert "ไม่พบ snapshot ที่ตรวจสอบได้" in app_html
+        assert "5 อันดับแรกที่ควรจัดการ" not in app_html
+    finally:
+        run_integrity._status_cache.clear()
+
+
 def test_published_artifacts_are_json_and_single_generation():
     from pipeline.run_integrity import ROOT as REPO_ROOT, published_snapshot_status
 

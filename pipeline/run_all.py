@@ -136,7 +136,13 @@ POST = [
     # a real JOINT topology simulation instead of an additive per-HX sum, and network
     # diagnostics stays AFTER economics because it reads economics.json.
     ('hybrid 16-position network model', [sys.executable, str(REPO / 'pipeline' / 'export_hybrid_network_model.py')]),
+    # attributes the mix-balance correction the network gate fails on; needs the validation CSV
+    # the network model step writes, so it must follow it
+    ('mix reconciliation diagnostic', [sys.executable, str(REPO / 'pipeline' / 'export_mix_reconciliation.py')]),
     ('economics (CIT->฿)',           [sys.executable, str(REPO / 'pipeline' / 'export_economics.py')]),
+    # tests the plant energy constant every published baht depends on, against the fuel data
+    ('energy constant check (STD_ENERGY vs fuel data)',
+     [sys.executable, str(REPO / 'pipeline' / 'export_energy_constant_check.py')]),
     ('network condition/consequence diagnostics', [sys.executable, str(REPO / 'pipeline' / 'export_network_diagnostics.py')]),
     ('cleaning/bypass/TAM list',     [sys.executable, str(SRC / 'optimization' / 'cleaning_logistics.py')]),
     ('TAM deep analysis (production/17)', ('notebook', 'production/17_tam_constraint_analysis.ipynb', 900)),

@@ -27,6 +27,9 @@ CPHT2_BRANCHES = {
     "branch_17": ["E110ABC", "E111", "E112AB"],
 }
 TERMINAL_ALTERNATES = ("E113A", "E112C")
+# A clean-ΔT prediction at or below this is treated as a model failure, not as a clean
+# exchanger: no CPHT shell in this train transfers ~zero heat while in service.
+DEGENERATE_CLEAN_DT_C = 0.5
 ALL_HX = list(COLD_CONFIG)[:3] + ["E101G", "E102"] + [hx for b in CPHT2_BRANCHES.values() for hx in b] + list(TERMINAL_ALTERNATES)
 
 
@@ -57,6 +60,25 @@ class EmpiricalHXModel:
             values.append(float(value))
         frame = pd.DataFrame([values], columns=self.feature_tags)
         return max(0.0, float(self.model.predict(frame)[0]))
+
+    def predict_dt_frame(self, frame: pd.DataFrame) -> pd.Series | None:
+        """Vectorised clean-ΔT prediction over many timestamps (same clip as predict_dt).
+
+        Used by the one-step-ahead reconstruction, which needs a prediction for every row in
+        the history; calling ``predict_dt`` per row rebuilds a DataFrame each time and made
+        that check too slow to run inside the pipeline.
+        """
+        if self.model is None or self.cold_in_tag is None:
+            return None
+        missing = [tag for tag in self.feature_tags if tag not in frame.columns]
+        if missing:
+            return None
+        subset = frame[list(self.feature_tags)].astype(float)
+        usable = subset.replace([np.inf, -np.inf], np.nan).dropna()
+        if usable.empty:
+            return None
+        predicted = np.clip(self.model.predict(usable), 0.0, None)
+        return pd.Series(predicted, index=usable.index)
 
 
 def stream_config(hx: str) -> dict[str, str | None]:
@@ -139,8 +161,10 @@ def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
     if inlet is None or not np.isfinite(inlet):
         return {"cit": None, "status": "MISSING_CPHT2_INLET"}
     branch_results, weighted, total_flow = {}, 0.0, 0.0
+    degraded = []
     for name, path in CPHT2_BRANCHES.items():
         temp = float(inlet); steps = []; branch_flow = None
+        branch_degraded = []
         for hx in path:
             model = models[hx]
             dt_clean = model.predict_dt(row, temp)
@@ -151,21 +175,38 @@ def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
             clean_at_actual = model.predict_dt(row, float(actual_ci)) if actual_ci is not None and np.isfinite(actual_ci) else None
             factor = (float(np.clip(observed_dt / clean_at_actual, 0, 1.25))
                       if observed_dt is not None and clean_at_actual is not None and clean_at_actual > 0 else 1.0)
-            if hx in clean_hx and dt_clean is not None:
-                dt = dt_clean
+            # A clean model that predicts ~0 rise for an exchanger the plant measures rising by
+            # tens of degrees is not "a clean exchanger", it is a broken prediction. Trusting it
+            # silently deleted E108AB's ~21 C rise from branch_16 and, after flow weighting,
+            # produced the mix-reconciliation excursions the network gate failed on. Such a step
+            # falls back to the measurement and is reported as degraded.
+            degenerate = (dt_clean is not None and dt_clean <= DEGENERATE_CLEAN_DT_C
+                          and observed_dt is not None and observed_dt > DEGENERATE_CLEAN_DT_C)
+            if degenerate:
+                dt, dt_source = observed_dt, "observed_fallback_degenerate_model"
+                branch_degraded.append({"HX": hx, "reason": "CLEAN_DT_DEGENERATE",
+                                        "dt_clean_c": round(dt_clean, 4),
+                                        "observed_dt_c": round(observed_dt, 4)})
+            elif hx in clean_hx and dt_clean is not None:
+                dt, dt_source = dt_clean, "model_clean_restored"
             elif dt_clean is not None:
-                dt = dt_clean * factor
+                dt, dt_source = dt_clean * factor, "model_scaled_by_today_observation"
             else:
-                dt = observed_dt
+                dt, dt_source = observed_dt, "observed_no_model"
+                if observed_dt is None:
+                    branch_degraded.append({"HX": hx, "reason": "NO_DT_AVAILABLE",
+                                            "dt_clean_c": None, "observed_dt_c": None})
             if dt is not None: temp += dt
             if branch_flow is None and model.cold_flow_tag:
                 branch_flow = row.get(model.cold_flow_tag)
             steps.append({"HX": hx, "tin_c": round(temp - (dt or 0), 4), "tout_c": round(temp, 4),
                           "dt_clean_c": None if dt_clean is None else round(dt_clean, 4),
                           "observed_dt_c": None if observed_dt is None else round(observed_dt, 4),
-                          "condition_factor": round(factor, 4)})
+                          "condition_factor": round(factor, 4), "dt_source": dt_source})
         flow = float(branch_flow) if branch_flow is not None and np.isfinite(branch_flow) and branch_flow > 0 else 0.0
-        branch_results[name] = {"flow_m3_h": flow, "outlet_c": round(temp, 4), "steps": steps}
+        branch_results[name] = {"flow_m3_h": flow, "outlet_c": round(temp, 4), "steps": steps,
+                                "degraded_steps": branch_degraded}
+        degraded.extend(dict(item, branch=name) for item in branch_degraded)
         weighted += temp * flow; total_flow += flow
     calculated_mixed = weighted / total_flow if total_flow > 0 else float(np.mean([v["outlet_c"] for v in branch_results.values()]))
     measured_mixed = row.get("1TI115.pv")
@@ -189,7 +230,18 @@ def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
     else:
         terminal_dt = terminal_observed_dt or 0.0
     cit = mixed + terminal_dt
+    # How much of this reconstruction is model output vs today's own measurement. A chain built
+    # mostly from measured ΔT reproduces the measurement by construction, so this share must
+    # travel with the reconstruction error or the error looks like predictive skill.
+    sources = [step["dt_source"] for branch in branch_results.values() for step in branch["steps"]]
+    measurement_fed = sum(1 for source in sources
+                          if source in {"observed_no_model", "observed_fallback_degenerate_model",
+                                        "model_scaled_by_today_observation"})
     return {"cit": round(cit, 4), "status": "OK", "cpht2_inlet_c": round(float(inlet), 4),
+            "degraded_steps": degraded, "observable": not any(
+                item["reason"] == "NO_DT_AVAILABLE" for item in degraded),
+            "measurement_fed_step_share": (round(measurement_fed / len(sources), 4)
+                                           if sources else None),
             "branches": branch_results, "calculated_mixed_c": round(calculated_mixed, 4),
             "mix_balance_correction_c": round(mix_bias, 4), "mix_bias_applied": bool(apply_mix_bias),
             "mixed_c": round(mixed, 4), "active_terminal": terminal,
@@ -212,14 +264,23 @@ def counterfactuals(row: pd.Series, feature_row: pd.Series, state_row: pd.Series
     """
     base = simulate_cpht2(row, feature_row, state_row, models, apply_mix_bias=apply_mix_bias)
     base_cit = base.get("cit")
+    degenerate_now = {item["HX"] for item in base.get("degraded_steps", [])
+                      if item["reason"] == "CLEAN_DT_DEGENERATE"}
     singles = []
     for hx in [h for b in CPHT2_BRANCHES.values() for h in b] + list(TERMINAL_ALTERNATES):
         override = hx if hx in TERMINAL_ALTERNATES else None
         result = simulate_cpht2(row, feature_row, state_row, models, {hx},
                                 terminal_override=override, apply_mix_bias=apply_mix_bias)
         gain = None if base_cit is None or result.get("cit") is None else result["cit"] - base_cit
+        # If the clean model for this HX is degenerate today, restoring it in the simulation
+        # cannot produce a meaningful recovery. Publishing 0.0 would read as "cleaning this
+        # exchanger gains nothing", which is a claim the model cannot support -- so it is None.
+        if hx in degenerate_now:
+            gain, status = None, "CLEAN_DT_DEGENERATE_NOT_USABLE"
+        else:
+            status = models[hx].status
         singles.append({"HX": hx, "cit_recovery_c": None if gain is None else round(max(0.0, gain), 4),
-                        "model_status": models[hx].status, "approval_status": "CANDIDATE"})
+                        "model_status": status, "approval_status": "CANDIDATE"})
     interactions = []
     usable = [r["HX"] for r in singles if r["cit_recovery_c"] is not None]
     single_map = {r["HX"]: r["cit_recovery_c"] for r in singles}
@@ -234,3 +295,161 @@ def counterfactuals(row: pd.Series, feature_row: pd.Series, state_row: pd.Series
             interactions.append({"hx_a": a, "hx_b": b, "pair_recovery_c": round(max(0.0, pair_gain), 4),
                                  "interaction_c": round(pair_gain - single_map[a] - single_map[b], 4)})
     return singles, interactions
+
+
+# ── honest (past-only) reconstruction ────────────────────────────────────────────────────
+#
+# WHY THIS EXISTS
+# ---------------
+# Both published reconstructions are fed by today's measurement:
+#   * the anchored one pins the mixed temperature to measured 1TI115 -> identity;
+#   * the "unanchored" one still scales every clean ΔT by a condition factor computed from
+#     TODAY's observed ΔT, and falls back to today's observed ΔT wherever no model exists.
+# So its 0.37 °C error is a consistency residual, not predictive skill, and it must not be
+# read as "the network model can forecast CIT". This routine rebuilds the same topology using
+# ONLY information available before the timestamp (condition factors and ΔT fallbacks taken
+# from the previous LAG days), which is the weakest honest test of the propagation chain.
+
+RECONSTRUCTION_LAG_DAYS = 14
+RECONSTRUCTION_MIN_HISTORY = 5
+
+
+def condition_history(process: pd.DataFrame, models: dict[str, EmpiricalHXModel]) -> dict[str, dict[str, pd.Series]]:
+    """Per-HX daily series of observed ΔT and observed/clean condition factor."""
+    history: dict[str, dict[str, pd.Series]] = {}
+    for hx in [h for b in CPHT2_BRANCHES.values() for h in b] + list(TERMINAL_ALTERNATES):
+        model = models[hx]
+        if not model.cold_in_tag or not model.cold_out_tag or \
+                model.cold_in_tag not in process.columns or model.cold_out_tag not in process.columns:
+            history[hx] = {"observed_dt": pd.Series(dtype=float), "factor": pd.Series(dtype=float)}
+            continue
+        cold_in = process[model.cold_in_tag].astype(float)
+        observed = (process[model.cold_out_tag].astype(float) - cold_in).dropna()
+        factor = pd.Series(dtype=float)
+        clean = model.predict_dt_frame(process)
+        if clean is not None:
+            shared = clean.index.intersection(observed.index)
+            usable = clean.loc[shared]
+            usable = usable[usable > 0]
+            if len(usable):
+                factor = (observed.loc[usable.index] / usable).clip(0.0, 1.25)
+        history[hx] = {"observed_dt": observed.sort_index(), "factor": factor.sort_index()}
+    return history
+
+
+def _past_median(series: pd.Series, timestamp, lag_days: int, min_points: int) -> float | None:
+    if series is None or series.empty:
+        return None
+    window = series.loc[:timestamp - pd.Timedelta(days=1)].tail(lag_days)
+    return float(window.median()) if len(window) >= min_points else None
+
+
+def reconstruct_past_only(row: pd.Series, state_row: pd.Series,
+                          models: dict[str, EmpiricalHXModel],
+                          history: dict[str, dict[str, pd.Series]], timestamp,
+                          lag_days: int = RECONSTRUCTION_LAG_DAYS,
+                          min_points: int = RECONSTRUCTION_MIN_HISTORY) -> dict:
+    """Reconstruct CIT using only pre-``timestamp`` condition information."""
+    inlet = row.get("1TI225.pv")
+    if inlet is None or not np.isfinite(inlet):
+        return {"cit": None, "status": "MISSING_CPHT2_INLET"}
+    sources = {"model_lagged_factor": 0, "observed_lagged": 0}
+    weighted = total_flow = 0.0
+    for path in CPHT2_BRANCHES.values():
+        temp = float(inlet); branch_flow = None
+        for hx in path:
+            model = models[hx]
+            dt = None
+            if model.model is not None:
+                clean = model.predict_dt(row, temp)
+                factor = _past_median(history[hx]["factor"], timestamp, lag_days, min_points)
+                if clean is not None and clean > DEGENERATE_CLEAN_DT_C and factor is not None:
+                    dt = clean * factor
+                    sources["model_lagged_factor"] += 1
+            if dt is None:
+                dt = _past_median(history[hx]["observed_dt"], timestamp, lag_days, min_points)
+                if dt is not None:
+                    sources["observed_lagged"] += 1
+            if dt is None:
+                return {"cit": None, "status": f"NO_PAST_INFORMATION_FOR_{hx}"}
+            temp += dt
+            if branch_flow is None and model.cold_flow_tag:
+                branch_flow = row.get(model.cold_flow_tag)
+        flow = float(branch_flow) if branch_flow is not None and np.isfinite(branch_flow) and branch_flow > 0 else 0.0
+        weighted += temp * flow; total_flow += flow
+    if total_flow <= 0:
+        return {"cit": None, "status": "NO_BRANCH_FLOW"}
+    mixed = weighted / total_flow
+    terminal = active_terminal(state_row)
+    model = models.get(terminal)
+    dt = None
+    if model is not None and model.model is not None:
+        clean = model.predict_dt(row, mixed)
+        factor = _past_median(history[terminal]["factor"], timestamp, lag_days, min_points)
+        if clean is not None and clean > DEGENERATE_CLEAN_DT_C and factor is not None:
+            dt = clean * factor
+            sources["model_lagged_factor"] += 1
+    if dt is None:
+        dt = _past_median((history.get(terminal) or {}).get("observed_dt"), timestamp, lag_days, min_points)
+        if dt is not None:
+            sources["observed_lagged"] += 1
+    if dt is None:
+        return {"cit": None, "status": "NO_PAST_INFORMATION_FOR_TERMINAL"}
+    return {"cit": round(mixed + dt, 4), "status": "OK", "calculated_mixed_c": round(mixed, 4),
+            "active_terminal": terminal, "step_sources": sources}
+
+
+# ── enumerated joint sets (for the what-if selector) ─────────────────────────────────────
+#
+# The workbench lets an engineer pick the exchangers a maintenance window can actually take.
+# Adding single-HX recoveries would double-count the same heat, and the browser must not run
+# physics, so every set the page can offer is simulated HERE with the whole set restored at once
+# and published. Sets larger than MAX_JOINT_SET_SIZE are not enumerated (combinatorics), and the
+# page says so instead of quietly summing.
+
+MAX_JOINT_SET_SIZE = 3
+
+
+def joint_sets(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
+               models: dict[str, EmpiricalHXModel], singles: list[dict],
+               max_size: int = MAX_JOINT_SET_SIZE) -> list[dict]:
+    """Joint ΔCIT for every cleanable combination up to ``max_size`` exchangers."""
+    from itertools import combinations
+
+    base = simulate_cpht2(row, feature_row, state_row, models, apply_mix_bias=False)
+    base_cit = base.get("cit")
+    if base_cit is None:
+        return []
+    single_gain = {item["HX"]: item["cit_recovery_c"] for item in singles
+                   if item.get("cit_recovery_c") is not None}
+    candidates = [item["HX"] for item in singles if item["HX"] in single_gain]
+
+    rows = []
+    for size in range(1, max_size + 1):
+        for combination in combinations(candidates, size):
+            terminals = [hx for hx in combination if hx in TERMINAL_ALTERNATES]
+            if len(terminals) > 1:
+                continue                       # only one terminal shell can be in service
+            result = simulate_cpht2(row, feature_row, state_row, models, set(combination),
+                                    terminal_override=terminals[0] if terminals else None,
+                                    apply_mix_bias=False)
+            joint = result.get("cit")
+            if joint is None:
+                continue
+            gain = float(joint - base_cit)
+            additive = float(sum(single_gain[hx] for hx in combination))
+            rows.append({
+                "hx_set": sorted(combination),
+                "k": size,
+                "joint_cit_recovery_c": round(max(0.0, gain), 4),
+                "additive_sum_c": round(additive, 4),
+                "interaction_c": round(gain - additive, 4),
+                "additive_overstatement_pct": (round((additive - gain) / additive * 100, 1)
+                                               if additive > 0 else None),
+                "degraded_steps": len(result.get("degraded_steps") or []),
+                # Restoring an exchanger cannot physically lower CIT. When the simulation says it
+                # does, the condition factors were evaluated outside their training domain: the
+                # published value is clipped at zero, and the fact is flagged rather than hidden.
+                "non_physical_raw_gain": bool(gain < -1e-6),
+            })
+    return rows

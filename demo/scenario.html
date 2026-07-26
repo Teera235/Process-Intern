@@ -90,6 +90,13 @@ select,input[type=file],input[type=number],input[type=date]{font:inherit;font-si
 .gate:first-of-type{border-top:0}
 .banner{border:2px solid var(--ink);border-radius:12px;padding:14px 16px;background:#fff}
 .demobar{background:var(--warn);color:#fff;font-size:12px;font-weight:600;text-align:center;padding:6px 16px}
+.picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;margin-bottom:14px}
+.pick{display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;
+  padding:8px 10px;cursor:pointer;background:#fff;min-height:44px}
+.pick:hover{border-color:var(--accent)}
+.pick input{margin-top:2px;width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.pick input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.whatif-out{border-top:1px dashed var(--line);padding-top:12px}
 .banner strong{display:block;font-size:19px;letter-spacing:-.01em;text-transform:uppercase}
 .failclosed{min-height:70vh;display:grid;place-items:center;padding:24px}
 .loading{padding:60px;text-align:center;color:var(--ink-3)}
@@ -165,6 +172,14 @@ const evTag = ev => {
 };
 const effortLabel = t => ({ SWAP_CAPABLE: 'สลับเชลล์ได้', ONLINE_FULL: 'ล้างออนไลน์ได้',
   ONLINE_PARTIAL: 'ล้างออนไลน์บางส่วน', TAM_ONLY: 'รอ TAM' }[t] || t || '—');
+/* ΔQ is only a claim when a clean-ΔT model backs it; otherwise show the bound as a bound. */
+const dutyCell = n => {
+  if (n.Q_gap_kW !== null && n.Q_gap_kW !== undefined) return int(n.Q_gap_kW);
+  if (n.Q_gap_upper_bound_kW == null) return '—';
+  const label = n.Q_gap_bound_binding === 'APPROACH_TO_HOT_INLET' ? 'ขอบบน: อุณหภูมิฝั่งร้อน'
+                                                                 : 'ขอบบน: อัตราส่วน U';
+  return `<span title="${esc(label)}">≤ ${int(n.Q_gap_upper_bound_kW)}</span>`;
+};
 
 function gateRow(name, passed, detail) {
   const cls = passed === true ? 'pass' : passed === false ? 'fail' : 'warn';
@@ -266,6 +281,7 @@ function headerHTML(scen, status) {
     </div>
     <nav class="tabs" aria-label="ส่วนต่าง ๆ ของหน้า">
       <a href="./index.html">← กลับแดชบอร์ดหลัก</a>
+      <a href="./deck.html">สไลด์นำเสนอ</a>
       <a href="#top5" aria-current="page">5 อันดับแนะนำ</a>
       <a href="#compare">ล้าง vs ไม่ล้าง</a>
       <a href="#perhx">ผลต่อ Q และ U</a>
@@ -300,8 +316,14 @@ function top5HTML(scen) {
           ${r.next_plan_date ? `<span class="tag">แผน ${esc(r.next_plan_date)}</span>` : ''}</div>
         <div class="metrics">
           <div><span>ΔCIT ที่คืนได้</span><br><b class="num">${fmt(r.cit_gain_C, 2)} °C</b>
-            <span class="num">${r.cit_gain_p10_C != null ? ` (${fmt(r.cit_gain_p10_C, 1)}–${fmt(r.cit_gain_p90_C, 1)})` : ''}</span></div>
-          <div><span>ΔQ ที่คืนได้</span><br><b class="num">${int(r.duty_recovery_kW)} kW</b></div>
+            <span class="num">${r.cit_gain_p10_C != null ? ` (${fmt(r.cit_gain_p10_C, 1)}–${fmt(r.cit_gain_p90_C, 1)})` : ''}</span>
+            ${r.within_model_error ? `<br><span class="tag noise">เล็กกว่าความคลาดเคลื่อนโมเดล ${fmt(r.cit_uncertainty_floor_C, 2)} °C</span>` : ''}</div>
+          <div><span>ΔQ ที่คืนได้</span><br>
+            ${r.duty_recovery_kW != null
+              ? `<b class="num">${int(r.duty_recovery_kW)} kW</b>`
+              : (r.duty_upper_bound_kW != null
+                 ? `<b class="num">≤ ${int(r.duty_upper_bound_kW)} kW</b><br><span class="tag noise">ขอบบน — ยังไม่มีโมเดล clean ΔT</span>`
+                 : '<b class="num">—</b>')}</div>
           <div><span>ประหยัด/ปี</span><br><b class="num">${money(r.saving_thb_yr)}</b>
             <span class="num">${r.saving_thb_yr_p10 != null ? ` (${money(r.saving_thb_yr_p10)}–${money(r.saving_thb_yr_p90)})` : ''}</span></div>
           <div><span>ค่าล้าง / คืนทุน</span><br><b class="num">${int(r.cleaning_cost_thb)} ฿</b>
@@ -361,7 +383,7 @@ function perHXHTML(scen) {
       <td class="num">${fmt(n.u_relative, 3)}</td><td class="num">${fmt(n.condition_factor, 3)}</td>
       <td class="num">${fmt(n.dT_observed_C, 1)}</td><td class="num">${fmt(n.dT_clean_model_C, 1)}</td>
       <td class="num">${fmt(n.dT_gap_C, 1)}</td>
-      <td class="num">${int(n.Q_kW)}</td><td class="num">${int(n.Q_gap_kW)}</td>
+      <td class="num">${int(n.Q_kW)}</td><td class="num">${dutyCell(n)}</td>
       <td class="num">${fmt(rc.cit_gain_network_C ?? rc.cit_gain_economics_C, 2)}</td>
       <td class="num">${money(rc.saving_thb_yr)}</td></tr>`;
   }).join('');
@@ -386,6 +408,8 @@ function perHXHTML(scen) {
         <th class="num">Q (kW)</th><th class="num">ΔQ ที่คืนได้</th><th class="num">ΔCIT (°C)</th><th class="num">ประหยัด/ปี</th>
       </tr></thead><tbody>${table}</tbody></table></div>
       <div class="note">c = condition factor = ΔT วัดได้ / ΔT สะอาด (โมเดล) · ΔQ = ṁ·Cp·(ΔT สะอาด − ΔT วัดได้)
+        · <b>≤ x kW</b> หมายถึงยังไม่มีโมเดล clean ΔT ตัวเลขจึงเป็นเพียง <b>ขอบบนเชิงอุณหพลศาสตร์</b>
+        (จำกัดด้วยอุณหภูมิขาเข้าฝั่งร้อน หรืออัตราส่วน U_relative) ไม่นำไปจัดอันดับหรือคิดเป็นเงิน
         · ค่าว่างหมายถึงข้อมูลไม่พอสำหรับคำนวณ ไม่ใช่ศูนย์</div></div></section>`;
 }
 
@@ -416,7 +440,97 @@ function networkHTML(scen) {
       <div class="note">basis: ${esc(js.counterfactual_basis || '—')} · ${esc(js.note || '')}</div></div>
     <div class="card" style="margin-top:14px"><h3>ลำดับผลกระทบ (cascade)</h3>
       <div style="overflow-x:auto"><table><thead><tr><th>ล้างตัวนี้</th><th>ตำแหน่งในสาย</th><th>กระทบตัวถัดไป</th></tr></thead>
-      <tbody>${cascade}</tbody></table></div></div></section>`;
+      <tbody>${cascade}</tbody></table></div></div>
+    ${whatIfHTML(scen)}</section>`;
+}
+
+/* ── what-if: pick the set a maintenance window can take ───────────────────────────
+   Every combination offered here was simulated in the pipeline with the WHOLE SET restored at
+   once and published in joint_sets. The page only looks values up — it never adds ΔCIT together
+   and never runs physics. Sets bigger than the enumerated size say so explicitly. */
+function whatIfHTML(scen) {
+  const net = scen.network || {};
+  const sets = net.joint_sets || {};
+  if (!Object.keys(sets).length) return '';
+  const status = net.joint_sets_status || {};
+  const selectable = new Set();
+  Object.values(sets).forEach(s => (s.hx_set || []).forEach(hx => selectable.add(hx)));
+  const rows = (scen.per_hx || []).filter(r => selectable.has(r.HX));
+  const boxes = rows.map(r => `<label class="pick">
+      <input type="checkbox" class="whatif" value="${esc(r.HX)}"
+        aria-label="เลือก ${esc(r.HX)} เข้าชุดที่จะล้าง"/>
+      <span><b>${esc(r.HX)}</b><br><span class="note" style="margin:0">${esc(r.branch || 'CPHT-1')} ·
+        ${esc(effortLabel(r.effort_tier))}</span></span></label>`).join('');
+  return `<div class="card" style="margin-top:14px"><h3>What-if: เลือกชุดที่หน้างานทำได้จริง</h3>
+    <p class="lead" style="margin-top:0">ทุกชุดที่เลือกได้ถูกจำลอง<b>พร้อมกันทั้งชุด</b>ไว้แล้วในขั้น pipeline
+      (${int(status.n_sets)} ชุด สูงสุด ${int(status.max_set_size)} ตัวต่อชุด) หน้านี้เพียงเปิดดูค่า ไม่ได้บวก ΔCIT เอง</p>
+    <div class="picks">${boxes}</div>
+    <div id="whatIfOut" class="whatif-out" aria-live="polite"></div></div>`;
+}
+
+function bindWhatIf(scen) {
+  const boxes = Array.from(document.querySelectorAll('input.whatif'));
+  const out = document.getElementById('whatIfOut');
+  if (!boxes.length || !out) return;
+  const net = scen.network || {};
+  const sets = net.joint_sets || {};
+  const maxSize = (net.joint_sets_status || {}).max_set_size || 0;
+  const byHX = {};
+  (scen.per_hx || []).forEach(r => { byHX[r.HX] = r; });
+  const floor = (scen.gates || {}).cit_uncertainty_floor_C;
+
+  const render = () => {
+    const chosen = boxes.filter(b => b.checked).map(b => b.value).sort();
+    if (!chosen.length) {
+      out.innerHTML = `<div class="note">เลือกอุปกรณ์อย่างน้อยหนึ่งตัวเพื่อดูผลรวมของชุด</div>`;
+      return;
+    }
+    const additive = chosen.reduce((sum, hx) => {
+      const rec = (byHX[hx] || {}).recovery || {};
+      return sum + (rec.cit_gain_network_C || rec.cit_gain_economics_C || 0);
+    }, 0);
+    const cost = chosen.reduce((sum, hx) => sum + (((byHX[hx] || {}).recovery || {}).cleaning_cost_thb || 0), 0);
+    const duty = chosen.reduce((sum, hx) => sum + (((byHX[hx] || {}).now || {}).Q_gap_kW || 0), 0);
+    const efforts = chosen.map(hx => (byHX[hx] || {}).effort_tier);
+    const hardest = ['TAM_ONLY', 'ONLINE_PARTIAL', 'ONLINE_FULL', 'SWAP_CAPABLE']
+      .find(tier => efforts.includes(tier));
+    const record = sets[chosen.join('+')];
+    const terminals = chosen.filter(hx => (byHX[hx] || {}).terminal_role);
+
+    let headline;
+    if (record) {
+      const overstated = record.additive_overstatement_pct;
+      headline = `<div class="grid g-3">
+        <div class="card kpi"><div class="label">ΔCIT ของชุดนี้ (จำลองพร้อมกัน)</div>
+          <div class="value">${fmt(record.joint_cit_recovery_c, 2)} °C</div>
+          <div class="sub">${floor != null && record.joint_cit_recovery_c < floor
+            ? 'เล็กกว่าความคลาดเคลื่อนของโมเดล (' + fmt(floor, 2) + ' °C)' : 'เหนือความคลาดเคลื่อนของโมเดล'}</div></div>
+        <div class="card kpi"><div class="label">ผลบวกต่อตัว (ขอบบน)</div>
+          <div class="value">${fmt(record.additive_sum_c, 2)} °C</div>
+          <div class="sub">${overstated == null ? 'ไม่มีฐานเทียบ' : 'ผลบวกเกินจริง ' + fmt(overstated, 1) + '%'}</div></div>
+        <div class="card kpi"><div class="label">ค่าล้างรวม</div>
+          <div class="value">${int(cost)} ฿</div>
+          <div class="sub">ความยากสูงสุดในชุด: ${esc(effortLabel(hardest))}</div></div></div>
+        ${record.non_physical_raw_gain ? `<div class="banner" style="margin-top:12px"><strong>⚠ ชุดนี้ให้ผลไม่สอดคล้องหลักฟิสิกส์</strong>
+          <div class="note" style="margin:6px 0 0">การจำลองให้ CIT ลดลงเมื่อคืนสมรรถนะ แปลว่า condition factor ถูกใช้นอกช่วงข้อมูลที่ฝึกมา
+            — ค่าถูกตัดที่ 0 และห้ามใช้ตัดสินใจ</div></div>` : ''}
+        ${record.degraded_steps ? `<div class="note">มี ${record.degraded_steps} ขั้นในเครือข่ายที่ต้องถอยไปใช้ค่าที่วัดได้แทนโมเดล</div>` : ''}`;
+    } else {
+      const reason = chosen.length > maxSize
+        ? `ชุดขนาด ${chosen.length} ตัวยังไม่ได้จำลอง (จำลองไว้ถึง ${maxSize} ตัวต่อชุด)`
+        : 'ชุดนี้ไม่อยู่ในรายการที่จำลองไว้ (อาจมีเชลล์ terminal สองตัวพร้อมกัน ซึ่งเดินไม่ได้จริง)';
+      headline = `<div class="banner"><strong>ยังไม่มีค่าที่จำลองไว้สำหรับชุดนี้</strong>
+        <div class="note" style="margin:6px 0 0">${esc(reason)} · แสดงเฉพาะ<b>ขอบบน</b>จากผลบวกต่อตัว
+          ${fmt(additive, 2)} °C ซึ่ง<b>สูงกว่าความจริง</b>เพราะการล้างตัวหนึ่งยกอุณหภูมิขาเข้าของตัวถัดไป
+          — ต้องรัน pipeline เพื่อจำลองชุดนี้ก่อนนำไปใช้</div></div>`;
+    }
+    out.innerHTML = `${headline}
+      <div class="note" style="margin-top:10px">ชุดที่เลือก: <b>${chosen.map(esc).join(' + ')}</b>
+        · ΔQ รวมจากโมเดล ${int(duty)} kW
+        ${terminals.length ? ' · มีเชลล์ terminal ' + terminals.map(esc).join(', ') + ' อยู่ในชุด' : ''}</div>`;
+  };
+  boxes.forEach(box => box.addEventListener('change', render));
+  render();
 }
 
 function gatesHTML(scen) {
@@ -429,7 +543,114 @@ function gatesHTML(scen) {
       ${gateRow('การยอมรับโดยรวม', g.overall_acceptance_passed, 'ต้องผ่านทุกด่านข้างต้น')}
       ${gateRow('อนุญาตให้แทนตัวจัดตารางเดิม', g.scheduler_replacement_allowed, 'ยังคงใช้ตัวจัดตารางเดิมเป็นหลัก')}
       <div class="note">ทุกด่านคำนวณใหม่ทุกครั้งที่รัน pipeline และเผยแพร่พร้อม generation เดียวกันกับตัวเลขบนหน้านี้</div>
-    </div></section>`;
+    </div>
+    ${honestErrorHTML(scen)}
+    ${efficacyHTML(scen)}
+    ${energyConstantHTML(scen)}
+    ${mixHTML(scen)}</section>`;
+}
+
+/* ── the constant every published baht multiplies through ───────────────────────── */
+function energyConstantHTML(scen) {
+  const e = (scen.gates || {}).energy_constant;
+  if (!e) return '';
+  const label = {
+    FIRST_PRINCIPLES: 'สมดุลพลังงาน (first principles)',
+    LEVEL_REGRESSION: 'ถดถอยระดับค่า (ควบคุม COT / charge / SG)',
+    FIRST_DIFFERENCE_REGRESSION: 'ถดถอยผลต่างรายวัน (ตัดตัวรบกวนที่เปลี่ยนช้า)'
+  };
+  const range = e.scaler_range;
+  return `<div class="card" style="margin-top:14px"><h3>ค่าคงที่พลังงานของโรงงาน (0.74 MMBTU/D/KBD/°C) เทียบข้อมูลเชื้อเพลิงจริง</h3>
+    <p class="lead" style="margin-top:0">ทุกตัวเลขเงินในระบบนี้คูณผ่านค่าคงที่ตัวเดียวนี้ จึงต้องตรวจ
+      สถานะจากการทดสอบสามวิธีที่เป็นอิสระกัน: <b>${esc(e.status || '—')}</b></p>
+    <div style="overflow-x:auto"><table><thead><tr><th>วิธีทดสอบ</th>
+      <th class="num">ค่าที่ได้</th><th>รายละเอียด</th></tr></thead><tbody>
+      ${(e.findings || []).map(f => `<tr><td>${esc(label[f.test] || f.test)}</td>
+        <td class="num">${fmt(f.value, 3)}</td><td class="note" style="margin:0">${esc(f.detail)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="note">ตัวคูณเพื่อดูตัวเลขเงินบน “การตอบสนองที่วัดได้”:
+      ${Object.entries(e.saving_scalers || {}).map(([k, v]) => `${esc(k)} ×${fmt(v, 2)}`).join(' · ') || '—'}
+      ${range ? ` · ช่วงจาก CI ×${fmt(range[0], 2)}–×${fmt(range[1], 2)}` : ''}
+      — ทั้งสามวิธีให้ค่า<b>ต่ำกว่า</b>ค่าคงที่ของโรงงาน แปลว่าตัวเลขประหยัดที่เผยแพร่มีแนวโน้ม<b>สูงเกินจริง</b>
+      ระบบยังคงใช้สูตรของโรงงานตามเดิม (ไม่แก้ค่าคงที่ที่โรงงานให้มา) แต่แสดงทิศทางความเอนเอียงไว้ให้เห็น</div></div>`;
+}
+
+/* ── cleaning efficacy: only events that can be attributed to one exchanger ────── */
+function efficacyHTML(scen) {
+  const e = (scen.gates || {}).cleaning_efficacy;
+  if (!e) return '';
+  const blockerLabel = {
+    SIMULTANEOUS_MULTI_HX: 'ล้างหลายตัวพร้อมกัน (เช่น TAM) — ผลที่วัดได้เป็นของทั้งชุด ไม่ใช่ของตัวเดียว',
+    THROUGHPUT_SHIFT: 'อัตราป้อนเปลี่ยนคร่อมช่วงล้าง',
+    CRUDE_SHIFT: 'คุณสมบัติน้ำมันดิบเปลี่ยนคร่อมช่วงล้าง',
+    LOW_EVENT_CONFIDENCE: 'บันทึกเหตุการณ์ยังไม่ยืนยัน (Uncertain / UNEXPLAINED_RECOVERY)',
+    MEASURED_NON_POSITIVE: 'ค่าที่วัดได้ไม่เป็นบวก — ใช้ยืนยันการทำนายที่เป็นบวกไม่ได้'
+  };
+  const req = e.data_requirement || {};
+  const sole = Object.entries(e.sole_blocker_counts || {}).sort((a, b) => b[1] - a[1]);
+  return `<div class="card" style="margin-top:14px"><h3>ประสิทธิผลการล้าง: ใช้เฉพาะเหตุการณ์ที่ระบุที่มาได้</h3>
+    <p class="lead" style="margin-top:0">เดิมนำทุกเหตุการณ์มารวมกัน รวมทั้ง TAM 2024-06-14 ที่ล้าง 16 ตัวในวันเดียว
+      การเทียบค่าทำนายของ HX ตัวเดียวกับ CIT ที่ขยับจากการล้างทั้งเทรนไม่ใช่ความผิดของโมเดล แต่เป็นการเทียบผิดคู่</p>
+    <div style="overflow-x:auto"><table><thead><tr><th>ชุดข้อมูล</th><th class="num">n</th>
+      <th class="num">MAE</th><th class="num">bias</th><th>ใช้ตัดสินด่าน</th></tr></thead><tbody>
+      <tr><td>ระบุที่มาได้ (attributable)</td><td class="num">${int((e.attributable || {}).n)}</td>
+        <td class="num">${fmt((e.attributable || {}).mae_c, 2)} °C</td>
+        <td class="num">${fmt((e.attributable || {}).bias_c, 2)} °C</td><td>ใช้</td></tr>
+      <tr><td>มีตัวรบกวน (confounded)</td><td class="num">${int((e.confounded || {}).n)}</td>
+        <td class="num">${fmt((e.confounded || {}).mae_c, 2)} °C</td>
+        <td class="num">${fmt((e.confounded || {}).bias_c, 2)} °C</td><td>ไม่ใช้ (แสดงเพื่อความโปร่งใส)</td></tr>
+      <tr><td>รวมทั้งหมด (เกณฑ์เดิม)</td><td class="num">${int((e.pooled || {}).n)}</td>
+        <td class="num">${fmt((e.pooled || {}).mae_c, 2)} °C</td>
+        <td class="num">${fmt((e.pooled || {}).bias_c, 2)} °C</td><td>ไม่ใช้</td></tr>
+    </tbody></table></div>
+    <div class="note">ต้องมีเหตุการณ์ที่ระบุที่มาได้ ${int(req.attributable_events_required)} รายการ ·
+      มีอยู่ ${int(req.attributable_events_available)} · ขาดอีก <b>${int(req.shortfall)}</b> —
+      ด่านนี้ติดที่ประวัติของโรงงาน ไม่ใช่ที่การปรับโมเดล</div>
+    ${sole.length ? `<h3 style="margin-top:12px">แก้ข้อมูลอะไรจะปลดล็อกได้มากที่สุด</h3>
+      <ul class="why">${sole.map(([code, n]) =>
+        `<li><b>${n} เหตุการณ์</b> ติดเพียงข้อเดียว: ${esc(blockerLabel[code] || code)}</li>`).join('')}</ul>` : ''}</div>`;
+}
+
+/* ── how good is the model when it is NOT allowed to see today's measurement ───── */
+function honestErrorHTML(scen) {
+  const g = scen.gates || {}, r = g.past_only_reconstruction || {};
+  if (!r.usable) return '';
+  const share = g.measurement_fed_step_share_median;
+  return `<div class="card" style="margin-top:14px"><h3>ความคลาดเคลื่อนจริงของโมเดลเครือข่าย (ใช้ข้อมูลย้อนหลังเท่านั้น)</h3>
+    <p class="lead" style="margin-top:0">การจำลองที่ใช้แสดงผลถูกป้อนด้วยค่าที่วัดได้ของวันนี้ทุกขั้น
+      (${share == null ? '—' : (share * 100).toFixed(0)}% ของขั้นตอน) ค่าความคลาดเคลื่อนของมันจึงไม่ใช่ความสามารถในการทำนาย
+      ตารางนี้คือผลเมื่ออนุญาตให้ใช้เฉพาะข้อมูลก่อนวันนั้น (condition factor ย้อนหลัง ${r.lag_days} วัน)</p>
+    <div style="overflow-x:auto"><table><thead><tr><th>ตัวชี้วัด</th><th class="num">ค่า</th><th>ความหมาย</th></tr></thead><tbody>
+      <tr><td>MAE (past-only)</td><td class="num">${fmt(r.mae_c, 2)} °C</td>
+        <td>ความละเอียดที่โมเดลแยกออกได้จริง — ΔCIT ที่เล็กกว่านี้ถูกติดธง</td></tr>
+      <tr><td>persistence MAE</td><td class="num">${fmt(r.persistence_mae_c, 2)} °C</td>
+        <td>เดาว่า “เท่ากับเมื่อวาน” — โมเดล${r.beats_persistence ? 'ดีกว่า' : '<b>ยังไม่ดีกว่า</b>'}วิธีนี้</td></tr>
+      <tr><td>p95 / max |error|</td><td class="num">${fmt(r.p95_abs_error_c, 2)} / ${fmt(r.max_abs_error_c, 2)} °C</td>
+        <td>ช่วงที่พลาดมากที่สุดในหน้าต่างตรวจสอบ</td></tr>
+      <tr><td>bias</td><td class="num">${fmt(r.bias_c, 2)} °C</td><td>ค่าเบี่ยงเบนเชิงระบบ</td></tr>
+      <tr><td>แถวที่มีโมเดล HX เสียหาย</td><td class="num">${int(g.degraded_rows)}</td>
+        <td>ขั้นที่ต้องถอยไปใช้ค่าที่วัดได้แทนโมเดล (รายงานแยก ไม่กลืนเข้าไปในค่าเฉลี่ย)</td></tr>
+    </tbody></table></div>
+    <div class="note">ด้วยเหตุนี้ระบบจึงใช้เครือข่ายเพื่อ <b>จัดอันดับและอธิบาย</b> ไม่ใช่เพื่อพยากรณ์ CIT</div></div>`;
+}
+
+/* ── mix reconciliation: what the correction is actually made of ────────────────── */
+function mixHTML(scen) {
+  const m = (scen.gates || {}).mix_reconciliation;
+  if (!m) return '';
+  const causeLabel = {
+    HEADER_VS_BRANCH_OFFSET: 'ค่าที่อ่านจากหัวรวม (1TI115) ต่างจากค่าผสมของสายย่อยอย่างคงที่ — ลักษณะของ calibration/สตรีมที่ไม่ได้วัด',
+    FLOW_WEIGHTING_NOT_THE_ISSUE: 'การถ่วงน้ำหนักด้วยอัตราไหลเชิงปริมาตร ไม่ใช่ต้นเหตุ (เทียบกับถ่วงด้วย ṁ·Cp แล้วต่างกันน้อยมาก)',
+    JUNCTION_RANGE_VIOLATION: 'มีบางวันที่อุณหภูมิหัวรวมอยู่นอกช่วงของสายย่อย — เป็นปัญหาข้อมูล ไม่มีโมเดลผสมใดอธิบายได้',
+    DEGENERATE_PER_HX_CLEAN_MODEL: 'บางวันโมเดล clean ของ HX หนึ่งตัวให้ ΔT ≈ 0 ทำให้สายย่อยหายไปเป็นสิบองศา — เป็นข้อบกพร่องของโมเดลตัวเดียว'
+  };
+  return `<div class="card" style="margin-top:14px"><h3>แยกสาเหตุของ mix reconciliation (ด่านที่ไม่ผ่าน)</h3>
+    <p class="lead" style="margin-top:0">องค์ประกอบหลัก: <b>${esc(m.dominant_component || '—')}</b> ·
+      offset ของหัวรวมเทียบสายย่อย ${fmt(m.instrument_offset_median_c, 2)} °C (สูงสุด ${fmt(m.instrument_offset_abs_max_c, 2)} °C) ·
+      วันที่ข้อมูลขัดกับหลักการผสม ${int(m.junction_inconsistent_rows)} วัน</p>
+    <ul class="why">${(m.causes || []).map(c => `<li>${esc(causeLabel[c] || c)}</li>`).join('')}</ul>
+    <h3 style="margin-top:12px">สิ่งที่ควรทำต่อ (ไม่ใช่การผ่อนเกณฑ์)</h3>
+    <ul class="why">${(m.recommended_actions || []).map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>`;
 }
 
 function updateHTML(scen) {
@@ -559,6 +780,7 @@ async function main() {
     </main>`;
   citCompareChart(scen);
   bindPerHX(scen);
+  bindWhatIf(scen);
   bindUpdate();
 }
 main();

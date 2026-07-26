@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>CPHT Preheat Cleaning · Decision Support (นำเสนอ)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+:root{
+  --ink:#141618; --ink-2:#3d4348; --ink-3:#6b7378; --line:#dfe3e6; --line-2:#eef1f3;
+  --bg:#f6f7f8; --card:#fff; --brand:#0f5c4a; --brand-2:#0a7d63;
+  --warn:#b45309; --bad:#b42318; --good:#0f7b3f; --accent:#1d4ed8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+  font-family:'IBM Plex Sans Thai','Inter',system-ui,sans-serif;font-size:16px;line-height:1.55}
+.num,.mono,code{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button{font-family:inherit;cursor:pointer;min-height:44px;min-width:44px}
+
+/* deck frame: 16:9 on desktop, natural flow on small screens */
+.deck{position:relative;width:100%;min-height:100vh}
+.slide{display:none;min-height:100vh;padding:64px 56px 96px}
+.slide.active{display:block}
+@media(min-width:900px){
+  .slide{max-width:1500px;margin:0 auto;min-height:calc(100vh - 8px)}
+}
+@media(max-width:899px){ .slide{padding:32px 20px 96px} }
+
+.eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--brand)}
+h1{font-size:clamp(28px,4.2vw,52px);line-height:1.1;letter-spacing:-.02em;margin:10px 0 14px}
+h2{font-size:clamp(22px,2.6vw,34px);line-height:1.15;letter-spacing:-.02em;margin:6px 0 16px}
+h3{font-size:14px;margin:0 0 8px;color:var(--ink-2)}
+p.lead{font-size:clamp(15px,1.3vw,19px);color:var(--ink-2);max-width:95ch;margin:0 0 20px}
+.grid{display:grid;gap:16px}
+.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:1100px){.g-3,.g-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:760px){.g-2,.g-3,.g-4{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;
+  box-shadow:0 1px 2px rgba(20,22,24,.06),0 10px 28px rgba(20,22,24,.05)}
+.kpi .label{font-size:11.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+.kpi .value{font-size:clamp(26px,3vw,40px);font-weight:700;letter-spacing:-.025em;margin-top:6px}
+.kpi .sub{font-size:13px;color:var(--ink-3);margin-top:4px}
+.kpi.bad .value{color:var(--bad)} .kpi.good .value{color:var(--good)} .kpi.warn .value{color:var(--warn)}
+.rank{display:flex;gap:12px;align-items:flex-start}
+.rank .no{flex:none;width:36px;height:36px;border-radius:10px;background:var(--brand);color:#fff;
+  display:grid;place-items:center;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:9px 11px;text-align:left;border-bottom:1px solid var(--line-2);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);background:#fafbfb;font-weight:700}
+td.num,th.num{text-align:right;font-family:'JetBrains Mono',monospace;white-space:nowrap}
+.tag{font-size:11.5px;padding:3px 9px;border-radius:6px;border:1px solid var(--line);background:#fafbfb;color:var(--ink-2)}
+.tag.pass{border-color:#bfe3cd;background:#f2fbf5;color:var(--good)}
+.tag.fail{border-color:#f3c6c2;background:#fdf4f3;color:var(--bad)}
+.tag.warn{border-color:#f5dcb6;background:#fffaf1;color:var(--warn)}
+ul.why{margin:8px 0 0;padding-left:20px;color:var(--ink-2);font-size:14.5px}
+ul.why li{margin:5px 0}
+.banner{border:2px solid var(--ink);border-radius:14px;padding:16px 18px;background:#fff}
+.banner strong{display:block;font-size:20px;text-transform:uppercase;letter-spacing:-.01em}
+.chartbox{position:relative;height:min(46vh,420px)}
+.note{font-size:13px;color:var(--ink-3);margin-top:10px;line-height:1.55}
+
+/* navigation */
+.bar{position:fixed;left:0;bottom:0;width:100%;background:rgba(255,255,255,.94);
+  backdrop-filter:blur(8px);border-top:1px solid var(--line);z-index:50}
+.bar-inner{max-width:1500px;margin:0 auto;padding:8px 20px;display:flex;gap:12px;align-items:center}
+.progress{position:fixed;top:0;left:0;height:3px;background:var(--brand);z-index:60;transition:width .25s}
+.navbtn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 14px;font-size:14px;font-weight:600}
+.navbtn:disabled{opacity:.4;cursor:not-allowed}
+.counter{font-size:13px;color:var(--ink-3)}
+.dots{display:flex;gap:6px;flex-wrap:wrap;flex:1;justify-content:center}
+.dot{width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:#fff;
+  font-size:11px;color:var(--ink-3);display:grid;place-items:center;padding:0}
+.dot[aria-current="true"]{background:var(--ink);color:#fff;border-color:var(--ink)}
+.stamp{font-size:11.5px;color:var(--ink-3);white-space:nowrap}
+.failclosed{min-height:80vh;display:grid;place-items:center;padding:24px}
+.demobar{background:var(--warn);color:#fff;font-size:12.5px;font-weight:600;text-align:center;padding:7px 16px}
+@media print{ .bar,.progress{display:none} .slide{display:block!important;page-break-after:always;min-height:auto} }
+</style>
+</head>
+<body>
+<div class="progress" id="progress" style="width:0"></div>
+<div id="app"><div style="padding:40px">กำลังตรวจสอบ snapshot และโหลดข้อมูล…</div></div>
+
+<script>
+/* ─────────────────────────────────────────────────────────────────────────────
+   CPHT decision-support presentation deck.
+   Same rules as the workbench: ONE verified snapshot, no recomputation in the
+   browser, and no slide can show a number the gates do not support. If the
+   snapshot cannot be verified, the deck refuses to render.
+   ───────────────────────────────────────────────────────────────────────────── */
+const DATA = './data';
+const DEMO = (typeof window !== 'undefined') && !!window.__DEMO__;
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(+v)) ? '—' : Number(v).toFixed(d);
+const int = v => (v === null || v === undefined || Number.isNaN(+v)) ? '—' : Math.round(v).toLocaleString();
+const money = v => (v === null || v === undefined) ? '—' : (v / 1e6).toFixed(1) + 'M ฿';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function getJSON(name) {
+  const r = await fetch(`${DATA}/${name}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  return r.json();
+}
+async function snapshotStatus() {
+  if (DEMO) return { ready: true, demo: true, errors: [], generation_id: 'DEMO', published_at: '' };
+  try {
+    const r = await fetch(`/api/snapshot-status?t=${Date.now()}`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return { ready: false, errors: [`snapshot verification unavailable: HTTP ${r.status}`] };
+    const j = await r.json();
+    if (!j || typeof j.ready !== 'boolean') return { ready: false, errors: ['unexpected verification payload'] };
+    return j;
+  } catch (e) {
+    return { ready: false, errors: ['ไม่พบบริการตรวจสอบ snapshot — เปิด backend: python backend/server.py'] };
+  }
+}
+function failClosed(status, detail) {
+  const errors = (status && status.errors) || (detail ? [detail] : []);
+  document.getElementById('app').innerHTML = `<div class="failclosed"><div class="banner" style="max-width:760px">
+    <div class="eyebrow">READ-ONLY DECISION SUPPORT</div>
+    <strong>⛔ ไม่พบ snapshot ที่ตรวจสอบได้ — ไม่แสดงตัวเลข</strong>
+    <p class="lead" style="margin-top:12px">สไลด์ทั้งชุดถูกระงับ เพราะไม่สามารถยืนยัน generation ที่เผยแพร่ได้</p>
+    <ul class="why">${errors.map(e => `<li><code>${esc(e)}</code></li>`).join('')}</ul>
+    <div class="note">รัน <code>python pipeline/run_all.py</code> แล้วเปิด <code>python backend/server.py</code></div></div></div>`;
+}
+
+/* ── slides ────────────────────────────────────────────────────────────────── */
+function slideTitle(d, status) {
+  const p = d.scen.plant || {};
+  return `<section class="slide">
+    <div class="eyebrow">Bangchak Plant 3 TPU · Crude Preheat Train</div>
+    <h1>ล้างแลกเปลี่ยนความร้อนตัวไหน ได้อะไรกลับมา<br/>และเชื่อได้แค่ไหน</h1>
+    <p class="lead">ระบบสนับสนุนการตัดสินใจแบบอ่านอย่างเดียว: เปรียบเทียบ “ล้าง” กับ “ไม่ล้าง” บนโครงข่าย preheat
+      คิดผลเป็นอุณหภูมิ (CIT) เป็นภาระความร้อน (Q) และเป็นเงิน พร้อมบอกทุกครั้งว่าหลักฐานพอหรือไม่พอ</p>
+    <div class="grid g-4">
+      ${kpi('CIT ปัจจุบัน', fmt(p.cit_now_C, 1) + ' °C', 'เป้า ' + fmt(p.cit_target_C, 1) + ' °C')}
+      ${kpi('ยังขาดอยู่', fmt(p.cit_headroom_C, 1) + ' °C', 'ช่องว่างที่การล้างชิงคืนได้มากที่สุด', 'warn')}
+      ${kpi('ถ้าไม่ทำอะไร 1 ปี', '−' + fmt((d.scen.network_scenarios || {}).no_clean_loss_1yr_C, 1) + ' °C',
+            'อัตราเสื่อมรวมที่วัดได้', 'bad')}
+      ${kpi('สถานะระบบวันนี้', 'INVESTIGATE', 'ยังไม่อนุญาตให้ใช้จัดตารางล้าง', 'warn')}
+    </div>
+    <div class="note">ข้อมูลถึง <code>${esc(d.scen.data_as_of || '')}</code> ·
+      generation <code>${esc(status.generation_id || '')}</code> · ทุกตัวเลขเป็น CANDIDATE จนวิศวกรอนุมัติ</div>
+  </section>`;
+}
+
+function slideProblem(d) {
+  const ns = d.scen.network_scenarios || {};
+  return `<section class="slide">
+    <div class="eyebrow">01 · ปัญหา</div>
+    <h2>ตะกรันกินอุณหภูมิทุกวัน และไม่มีวันหยุดเอง</h2>
+    <p class="lead">ทุกวันที่ปล่อยไว้ CIT ลดลง ${fmt(ns.total_cit_decay_C_per_day, 3)} °C
+      เตา F101 ต้องเติมความร้อนส่วนที่หายไปด้วยเชื้อเพลิง คำถามของวิศวกรจึงไม่ใช่ “สะอาดหรือยัง”
+      แต่คือ “ล้างตัวไหนก่อน ได้เท่าไร และคุ้มไหม”</p>
+    <div class="grid g-2">
+      <div class="card"><h3>CIT: ไม่ล้าง เทียบ ทำตามแผน (12 เดือน)</h3>
+        <div class="chartbox"><canvas id="deckCitChart" role="img" aria-label="กราฟเปรียบเทียบ CIT"></canvas></div>
+        <div class="note">เส้นแดง = ปล่อยให้ตะกรันสะสมต่อ · เส้นเขียว = แผนล้างของตัวจัดตารางเดิม
+          ทั้งสองเส้นเริ่มจาก CIT ที่วัดได้วันนี้เพื่อเทียบกันได้ตรง</div></div>
+      <div style="display:grid;gap:16px;align-content:start">
+        ${kpi('ส่วนต่างเมื่อครบ 1 ปี', fmt(deltaEndOfYear(ns), 1) + ' °C', 'แผน เทียบ ไม่ล้าง', 'good')}
+        ${kpi('จำนวนครั้งที่ต้องล้างใน 1 ปี', int((ns.clean_events || []).length), 'ตามข้อจำกัดทีมล้าง/TAM ที่มีอยู่')}
+        ${kpi('ค่าที่ป้องกันได้ต่อปี', money((d.scen.economics_totals || {}).defensible_saving_thb_yr),
+              'จำกัดด้วย headroom และการจำลองร่วม', 'good')}
+      </div>
+    </div>
+  </section>`;
+}
+
+function slideTop5(d) {
+  const rows = (d.scen.top5 || []).map(r => `<tr>
+    <td><b>${r.rank}. ${esc(r.HX)}</b><br><span class="note" style="margin:0">${esc(effortLabel(r.effort_tier))}</span></td>
+    <td class="num">${fmt(r.cit_gain_C, 2)}${r.within_model_error ? ' ⚠' : ''}</td>
+    <td class="num">${r.duty_recovery_kW != null ? int(r.duty_recovery_kW)
+      : (r.duty_upper_bound_kW != null ? '≤ ' + int(r.duty_upper_bound_kW) : '—')}</td>
+    <td class="num">${money(r.saving_thb_yr)}</td>
+    <td class="num">${r.payback_days != null ? fmt(r.payback_days, 1) : '—'}</td>
+    <td>${esc(r.next_plan_date || '—')}</td></tr>`).join('');
+  return `<section class="slide">
+    <div class="eyebrow">02 · ข้อเสนอ</div>
+    <h2>5 อันดับแรกที่ควรจัดการ — และเหตุผลของแต่ละตัว</h2>
+    <p class="lead">จัดอันดับด้วยผลที่คำนวณได้ (ΔCIT + ΔQ) ถ่วงด้วย <b>คุณภาพหลักฐาน</b> และ <b>ความยากของงาน</b>
+      ไม่ใช่ด้วยขนาดผลเพียงอย่างเดียว — ตัวที่หลักฐานยังอยู่ในช่วง noise หรือทำได้แค่ตอน TAM จะไม่แซงตัวที่ทำได้จริง</p>
+    <div class="card"><div style="overflow-x:auto"><table>
+      <thead><tr><th>อุปกรณ์</th><th class="num">ΔCIT (°C)</th><th class="num">ΔQ (kW)</th>
+        <th class="num">ประหยัด/ปี</th><th class="num">คืนทุน (วัน)</th><th>แผนถัดไป</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="6">NO DATA</td></tr>'}</tbody></table></div>
+      <div class="note">⚠ = ΔCIT เล็กกว่าความคลาดเคลื่อนของโมเดลเอง (${fmt((d.scen.gates || {}).cit_uncertainty_floor_C, 2)} °C)
+        · “≤” = ยังไม่มีโมเดล clean ΔT จึงบอกได้เพียงขอบบนเชิงอุณหพลศาสตร์ ไม่นำไปคิดเงิน</div></div>
+    <div class="banner" style="margin-top:16px"><strong>INVESTIGATE — DO NOT SCHEDULE</strong>
+      <div class="note" style="margin:6px 0 0">รายการนี้คือลำดับการ<b>ตรวจสอบ</b> ไม่ใช่คำสั่งล้าง
+        เพราะด่านตรวจของโมเดลยังไม่ผ่าน (สไลด์ถัดไปอธิบายว่าขาดอะไร)</div></div>
+  </section>`;
+}
+
+function slideNetwork(d) {
+  const joint = ((d.scen.network || {}).joint_cumulative || []);
+  const rows = joint.map(r => `<tr><td class="num">${r.k}</td><td>${esc((r.hx_set || []).join(' + '))}</td>
+    <td class="num">${fmt(r.joint_cit_recovery_c, 2)}</td><td class="num">${fmt(r.additive_sum_c, 2)}</td>
+    <td class="num">${r.additive_overstatement_pct == null ? '—' : fmt(r.additive_overstatement_pct, 1) + '%'}</td></tr>`).join('');
+  const st = (d.scen.network || {}).joint_sets_status || {};
+  return `<section class="slide">
+    <div class="eyebrow">03 · ทำไมต้องคิดเป็นเครือข่าย</div>
+    <h2>ล้างสองตัวไม่ได้ผลเท่ากับผลของตัวหนึ่งบวกตัวหนึ่ง</h2>
+    <p class="lead">เทรน preheat ต่ออนุกรม การล้างตัวต้นน้ำยกอุณหภูมิขาเข้าของตัวถัดไป ทำให้แรงขับ (ΔT) ของตัวถัดไปลดลง
+      การบวกผลรายตัวจึงนับความร้อนซ้ำ ระบบนี้จำลองทั้งชุดพร้อมกัน ${int(st.n_sets)} ชุด
+      (สูงสุด ${int(st.max_set_size)} ตัวต่อชุด) แล้วเก็บผลไว้ให้เลือกดูได้ทันที</p>
+    <div class="card"><div style="overflow-x:auto"><table>
+      <thead><tr><th class="num">k</th><th>ชุดที่ล้างพร้อมกัน</th><th class="num">จำลองพร้อมกัน (°C)</th>
+        <th class="num">ผลบวกรายตัว (°C)</th><th class="num">ผลบวกเกินจริง</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5">NO DATA</td></tr>'}</tbody></table></div>
+      <div class="note">ค่าที่นำไปคิดเงินคือค่าที่จำลองพร้อมกันและถูกจำกัดด้วย headroom จริงของโรงงาน
+        ไม่ใช่ผลบวกรายตัว — ในชุดใหญ่ผลบวกสูงเกินจริงได้ถึงระดับหลายสิบเปอร์เซ็นต์</div></div>
+  </section>`;
+}
+
+function slideEvidence(d) {
+  const g = d.scen.gates || {}, r = g.past_only_reconstruction || {}, e = g.cleaning_efficacy || {};
+  const gates = [
+    ['การสร้าง CIT ย้อนกลับจากโครงข่าย', g.network_validation_passed],
+    ['ประสิทธิผลการล้างจากเหตุการณ์จริง', g.cleaning_event_validation_passed],
+    ['ความครอบคลุมของโมเดลต่ออุปกรณ์', g.model_coverage_passed],
+    ['อนุญาตให้แทนตัวจัดตารางเดิม', g.scheduler_replacement_allowed]
+  ].map(([name, ok]) => `<tr><td>${esc(name)}</td>
+      <td><span class="tag ${ok ? 'pass' : 'fail'}">${ok ? 'ผ่าน' : 'ไม่ผ่าน'}</span></td></tr>`).join('');
+  return `<section class="slide">
+    <div class="eyebrow">04 · ความน่าเชื่อถือ</div>
+    <h2>สิ่งที่ระบบยัง “ยัน” ไม่ได้ — และเรากล้าพูดออกมา</h2>
+    <p class="lead">การจำลองที่ใช้แสดงผลถูกป้อนด้วยค่าที่วัดได้ของวันนี้ทุกขั้น ตัวเลขความคลาดเคลื่อนของมันจึงไม่ใช่
+      ความสามารถในการทำนาย เมื่อบังคับให้ใช้เฉพาะข้อมูลย้อนหลัง ${int(r.lag_days)} วัน ผลออกมาแพ้การเดาว่า
+      “เท่ากับเมื่อวาน” จึงใช้เครือข่ายเพื่อจัดอันดับและอธิบาย ไม่ใช่เพื่อพยากรณ์</p>
+    <div class="grid g-3">
+      ${kpi('MAE เมื่อใช้ข้อมูลย้อนหลังเท่านั้น', fmt(r.mae_c, 2) + ' °C', 'เทียบ persistence ' + fmt(r.persistence_mae_c, 2) + ' °C', 'bad')}
+      ${kpi('เหตุการณ์ล้างที่ระบุที่มาได้', int((e.attributable || {}).n) + ' / 5', 'ที่เหลือมีตัวรบกวน เช่น ล้างพร้อมกันทั้ง TAM', 'warn')}
+      ${kpi('ค่าคงที่พลังงานของโรงงาน', esc((g.energy_constant || {}).status || '—'),
+            'ทดสอบสามวิธี ได้ค่าต่ำกว่า 0.74 ทั้งหมด', 'warn')}
+    </div>
+    <div class="grid g-2" style="margin-top:16px">
+      <div class="card"><h3>ด่านตรวจที่ต้องผ่านก่อนใช้จัดแผนจริง</h3>
+        <table><tbody>${gates}</tbody></table></div>
+      <div class="card"><h3>ผลของค่าคงที่พลังงานต่อ “ตัวเลขเงิน”</h3>
+        <p class="note" style="margin-top:0">ทุกบาทในระบบคูณผ่านค่า 0.74 MMBTU/D/KBD/°C
+          การทดสอบกับข้อมูลเชื้อเพลิงจริงให้ค่าต่ำกว่านั้นทั้งสามวิธี แปลว่าตัวเลขประหยัดที่เผยแพร่
+          มีแนวโน้ม<b>สูงเกินจริง</b> ระบบยังใช้สูตรของโรงงานตามเดิม แต่แสดงทิศทางความเอนเอียงไว้</p>
+        <ul class="why">${((g.energy_constant || {}).findings || []).map(f =>
+          `<li><b>${esc(f.test)}</b>: ${fmt(f.value, 3)} MMBTU/D/KBD/°C</li>`).join('') || '<li>ไม่มีข้อมูล</li>'}</ul></div>
+    </div>
+  </section>`;
+}
+
+function slideUnlock(d) {
+  const g = d.scen.gates || {}, e = g.cleaning_efficacy || {}, mix = g.mix_reconciliation || {};
+  const blockers = Object.entries((e.sole_blocker_counts || {})).sort((a, b) => b[1] - a[1]);
+  return `<section class="slide">
+    <div class="eyebrow">05 · ทางไปข้างหน้า</div>
+    <h2>อะไรที่ทำให้ระบบนี้ “สั่งงานได้” — เป็นงานข้อมูล ไม่ใช่การปรับโมเดล</h2>
+    <p class="lead">ด่านที่ไม่ผ่านทุกด่านมีสาเหตุที่ระบุตัวได้แล้ว และแก้ได้ด้วยงานที่ชัดเจน
+      ระบบจะไม่ผ่อนเกณฑ์ให้ตัวเองผ่าน</p>
+    <div class="grid g-2">
+      <div class="card"><h3>1) หลักฐานผลการล้าง (ขาดอีก ${int((e.data_requirement || {}).shortfall)} เหตุการณ์)</h3>
+        <ul class="why">${blockers.map(([code, n]) =>
+          `<li><b>${n} เหตุการณ์</b> ติดเพียงข้อเดียว: <code>${esc(code)}</code></li>`).join('') || '<li>ไม่มีข้อมูล</li>'}</ul>
+        <div class="note">การยืนยันบันทึกเหตุการณ์ที่ยังเป็น “Uncertain” กับฝ่ายปฏิบัติการ คือทางที่เร็วที่สุด</div></div>
+      <div class="card"><h3>2) คุณภาพเครื่องมือวัดและโมเดลรายตัว</h3>
+        <ul class="why">${(mix.recommended_actions || []).map(a => `<li>${esc(a)}</li>`).join('') || '<li>ไม่มีข้อมูล</li>'}</ul>
+        <div class="note">องค์ประกอบหลักของ mix correction คือ <b>${esc(mix.dominant_component || '—')}</b>
+          (offset หัวรวมเทียบสายย่อย ${fmt(mix.instrument_offset_median_c, 2)} °C)</div></div>
+    </div>
+    <div class="grid g-2" style="margin-top:16px">
+      <div class="card"><h3>3) ค่าคงที่พลังงาน</h3>
+        <p class="note" style="margin-top:0">ต้องปิดด้วย heat &amp; material balance ของเตา F101 พร้อมองค์ประกอบเชื้อเพลิง
+          อากาศเกิน และการสูญเสียที่ปล่อง — ข้อมูลกระบวนการเพียงอย่างเดียวปิดไม่ได้</p></div>
+      <div class="card"><h3>4) โมเดล clean ΔT ของอุปกรณ์ที่ยังขาด</h3>
+        <p class="note" style="margin-top:0">อุปกรณ์บางตัวมีข้อมูลช่วง “สะอาด” ไม่ถึงเกณฑ์ฝึกโมเดล จึงบอกได้แค่ขอบบนของ ΔQ
+          การเก็บข้อมูลหลังล้างครั้งถัดไปจะเติมช่องว่างนี้เอง</p></div>
+    </div>
+  </section>`;
+}
+
+function slideClose(d, status) {
+  return `<section class="slide">
+    <div class="eyebrow">06 · สรุป</div>
+    <h2>สิ่งที่ส่งมอบวันนี้</h2>
+    <div class="grid g-2">
+      <div class="card"><h3>ใช้งานได้แล้ว</h3>
+        <ul class="why">
+          <li>เปรียบเทียบ “ล้าง” กับ “ไม่ล้าง” ระดับโครงข่ายและรายอุปกรณ์ พร้อม ΔCIT / ΔQ / เงิน</li>
+          <li>ลำดับการตรวจสอบ 5 อันดับแรก ที่ถ่วงด้วยคุณภาพหลักฐานและความยากของงาน</li>
+          <li>What-if เลือกชุดที่หน้างานทำได้ โดยอ่านค่าที่จำลองพร้อมกันไว้ล่วงหน้า</li>
+          <li>เส้นทางอัปเดตข้อมูล: ตรวจไฟล์ → รัน pipeline → เผยแพร่ generation ใหม่ที่ตรวจสอบได้</li>
+          <li>สมการและงานวิจัยอ้างอิงติดมากับตัวเลขทุกชุด</li>
+        </ul></div>
+      <div class="card"><h3>ยังไม่ทำ (โดยเจตนา)</h3>
+        <ul class="why">
+          <li>ไม่เขียนค่าใด ๆ กลับไปที่ DCS</li>
+          <li>ไม่ออกคำสั่งล้างอัตโนมัติ และไม่แทนตัวจัดตารางเดิม</li>
+          <li>ไม่แก้ค่าคงที่ที่โรงงานให้มา แต่รายงานผลการทดสอบไว้</li>
+          <li>ไม่แสดงตัวเลขใด ๆ ถ้า snapshot ตรวจสอบไม่ได้</li>
+        </ul></div>
+    </div>
+    <div class="banner" style="margin-top:18px"><strong>ตรวจสอบย้อนหลังได้ทุกตัวเลข</strong>
+      <div class="note" style="margin:6px 0 0">generation <code>${esc(status.generation_id || '')}</code>
+        · เผยแพร่ <code>${esc(status.published_at || '')}</code> · ข้อมูลถึง <code>${esc(d.scen.data_as_of || '')}</code>
+        · SHA-256 ต่อ artifact · ชุดทดสอบอัตโนมัติครอบคลุมทั้งเส้นทาง</div></div>
+  </section>`;
+}
+
+/* ── helpers ───────────────────────────────────────────────────────────────── */
+function kpi(label, value, sub, kind) {
+  return `<div class="card kpi ${kind || ''}"><div class="label">${esc(label)}</div>
+    <div class="value">${value}</div><div class="sub">${esc(sub || '')}</div></div>`;
+}
+const effortLabel = t => ({ SWAP_CAPABLE: 'สลับเชลล์ได้', ONLINE_FULL: 'ล้างออนไลน์ได้',
+  ONLINE_PARTIAL: 'ล้างออนไลน์บางส่วน', TAM_ONLY: 'รอ TAM' }[t] || t || '—');
+function deltaEndOfYear(ns) {
+  const plan = (ns.with_plan_cit_C || []).slice(-1)[0], none = (ns.no_clean_cit_C || []).slice(-1)[0];
+  return (plan == null || none == null) ? null : plan - none;
+}
+function citChart(scen) {
+  const canvas = document.getElementById('deckCitChart');
+  if (!canvas || typeof Chart === 'undefined') return;
+  const ns = scen.network_scenarios || {};
+  new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: ns.dates || [],
+      datasets: [
+        { label: 'ไม่ล้าง', data: ns.no_clean_cit_C || [], borderColor: '#b42318',
+          backgroundColor: 'rgba(180,35,24,.07)', borderWidth: 2.5, pointRadius: 0, fill: true, tension: .05 },
+        { label: 'ทำตามแผน', data: ns.with_plan_cit_C || [], borderColor: '#0a7d63',
+          backgroundColor: 'rgba(10,125,99,.10)', borderWidth: 2.5, pointRadius: 0, fill: true, tension: .05 },
+        { label: 'เป้า CIT', data: (ns.dates || []).map(() => (scen.plant || {}).cit_target_C),
+          borderColor: '#6b7378', borderWidth: 1.5, borderDash: [6, 5], pointRadius: 0, fill: false }
+      ]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 12 } } } },
+      scales: { x: { ticks: { maxTicksLimit: 8, font: { size: 11 } }, grid: { display: false } },
+                y: { title: { display: true, text: 'CIT (°C)' }, ticks: { font: { size: 11 } } } }
+    }
+  });
+}
+
+/* ── deck navigation ───────────────────────────────────────────────────────── */
+let current = 0, total = 0;
+function show(index) {
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  if (!slides.length) return;
+  current = Math.max(0, Math.min(index, slides.length - 1));
+  slides.forEach((slide, i) => slide.classList.toggle('active', i === current));
+  document.getElementById('progress').style.width = ((current + 1) / slides.length * 100) + '%';
+  const counter = document.getElementById('counter');
+  if (counter) counter.textContent = `${current + 1} / ${slides.length}`;
+  document.querySelectorAll('.dot').forEach((dot, i) =>
+    dot.setAttribute('aria-current', String(i === current)));
+  const prev = document.getElementById('prev'), next = document.getElementById('next');
+  if (prev) prev.disabled = current === 0;
+  if (next) next.disabled = current === slides.length - 1;
+  window.scrollTo({ top: 0 });
+}
+function navBar(count) {
+  const dots = Array.from({ length: count }, (_, i) =>
+    `<button class="dot" data-index="${i}" aria-label="ไปสไลด์ที่ ${i + 1}">${i + 1}</button>`).join('');
+  return `<div class="bar"><div class="bar-inner">
+    <button class="navbtn" id="prev" aria-label="สไลด์ก่อนหน้า">← ก่อนหน้า</button>
+    <div class="dots">${dots}</div>
+    <span class="counter" id="counter">1 / ${count}</span>
+    <button class="navbtn" id="next" aria-label="สไลด์ถัดไป">ถัดไป →</button>
+  </div></div>`;
+}
+
+async function main() {
+  const status = await snapshotStatus();
+  if (!status.ready) return failClosed(status);
+  let scen;
+  try {
+    scen = await getJSON('cleaning_scenarios.json');
+  } catch (e) {
+    return failClosed(null, `โหลด cleaning_scenarios.json ไม่ได้ (${e.message})`);
+  }
+  const d = { scen };
+  const slides = [slideTitle(d, status), slideProblem(d), slideTop5(d), slideNetwork(d),
+                  slideEvidence(d), slideUnlock(d), slideClose(d, status)];
+  total = slides.length;
+  document.getElementById('app').innerHTML =
+    (DEMO ? `<div class="demobar">DEMO · ข้อมูลจำลอง (anonymized) — ไม่ใช่ข้อมูลจริงของโรงงาน</div>` : '') +
+    `<div class="deck">${slides.join('')}</div>` + navBar(total) +
+    `<div style="position:fixed;right:16px;top:10px;z-index:60" class="stamp">
+       <a href="./scenario.html">เปิดหน้าวิเคราะห์เต็ม →</a></div>`;
+  document.getElementById('prev').addEventListener('click', () => show(current - 1));
+  document.getElementById('next').addEventListener('click', () => show(current + 1));
+  document.querySelectorAll('.dot').forEach(dot =>
+    dot.addEventListener('click', () => show(Number(dot.dataset.index))));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); show(current + 1); }
+    if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); show(current - 1); }
+    if (event.key === 'Home') show(0);
+    if (event.key === 'End') show(total - 1);
+  });
+  show(0);
+  citChart(scen);
+}
+main();
+</script>
+</body>
+</html>

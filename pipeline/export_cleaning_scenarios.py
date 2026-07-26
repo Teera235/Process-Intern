@@ -207,8 +207,43 @@ def _projection(current, rate_per_day, days, floor=0.0, ceiling=None):
     return values
 
 
+def duty_gap_upper_bound(q_now, u_relative, flow_m3_h, cold_out_c, hot_in_c, sg=0.86):
+    """Thermodynamic upper bound on the duty a clean would return, when no clean-ΔT model exists.
+
+    Two bounds are combined, and the SMALLER one is published:
+
+    1. Performance ratio — at fixed area and driving force, Q_clean/Q_dirty = 1/U_relative, so
+       ΔQ ≤ Q_now·(1/U_rel − 1). This is optimistic: recovering duty upstream RAISES the inlet
+       of this exchanger and shrinks ΔT_lm, so the driving force does not stay constant.
+    2. Approach limit — the cold stream can never leave hotter than the hot inlet, so
+       ΔQ ≤ ṁ·Cp·(T_hot,in − T_cold,out). Without this, U_relative = 0.15 on E110ABC implied a
+       19 MW recovery on a 3.4 MW exchanger, which is not a bound an engineer can use.
+
+    Returned as an explicitly labelled bound; it never enters the ranking or the economics.
+    """
+    q, u = _finite(q_now), _finite(u_relative)
+    ratio_bound = None
+    if q is not None and q > 0 and u is not None and 0 < u < 1:
+        ratio_bound = q * (1.0 / u - 1.0)
+
+    approach_bound, flow = None, _finite(flow_m3_h)
+    cold_out, hot_in = _finite(cold_out_c), _finite(hot_in_c)
+    if flow and flow > 0 and cold_out is not None and hot_in is not None and hot_in > cold_out:
+        cp, rho = _cp_rho((cold_out + hot_in) / 2, sg)
+        approach_bound = rho * flow / 3600.0 * cp * (hot_in - cold_out)
+
+    # No performance shortfall means there is nothing to recover: the approach limit on its own
+    # describes spare driving force, not fouling, and must not be published as a duty bound.
+    if ratio_bound is None or ratio_bound <= 0:
+        return None, None
+    if approach_bound is not None and approach_bound < ratio_bound:
+        return round(approach_bound, 1), "APPROACH_TO_HOT_INLET"
+    return round(ratio_bound, 1), "PERFORMANCE_RATIO"
+
+
 def build_hx_scenarios(eor, network, timeseries, plan, economics, ranking, recs, horizon_days):
     steps = _branch_steps(network)
+    clean_reference = (network or {}).get("clean_dt_reference") or {}
     singles = {row["HX"]: row for row in (network or {}).get("single_hx_counterfactuals") or []}
     plan_by_hx = {row["HX"]: row for row in (plan or {}).get("per_hx_full_horizon") or []}
     econ_by_hx = {row["HX"]: row for row in (economics or {}).get("per_hx") or []}
@@ -234,13 +269,30 @@ def build_hx_scenarios(eor, network, timeseries, plan, economics, ranking, recs,
         cold_in = (_last_valid(series, "cold_in") or [None])[0]
         cold_out = (_last_valid(series, "cold_out") or [None])[0]
         flow = (_last_valid(series, "cold_flow") or [None])[0] or step.get("branch_flow_m3_h")
+        reference = clean_reference.get(hx) or {}
         dt_obs = _finite(step.get("observed_dt_c"))
         dt_clean = _finite(step.get("dt_clean_c"))
+        condition = _finite(step.get("condition_factor"))
+        # Exchangers outside the CPHT-2 branch walk (E101x, E102, standby terminal) have no
+        # propagation step, so their clean reference comes from the model evaluated at their own
+        # measured inlet — published by the network artifact for exactly this purpose.
+        if dt_clean is None and reference.get("usable_for_duty_gap"):
+            dt_clean = _finite(reference.get("dt_clean_c"))
+            dt_obs = dt_obs if dt_obs is not None else _finite(reference.get("observed_dt_c"))
+            condition = condition if condition is not None else _finite(reference.get("condition_factor"))
         if dt_obs is None and cold_in is not None and cold_out is not None:
             dt_obs = round(float(cold_out) - float(cold_in), 3)
-        condition = _finite(step.get("condition_factor"))
 
         dq_gap, q_obs_calc, cp_used = duty_recovery_kw(flow, cold_in, cold_out, dt_clean, dt_obs)
+        # ΔQ is only claimed where a clean-ΔT model supports it. Where it does not exist, a
+        # separate, explicitly labelled BOUND is published instead of a look-alike number, so the
+        # ranking and the economics cannot quietly consume an assumption.
+        hot_in = (_last_valid(series, "hot_in") or [None])[0]
+        bound_kw, binding = (None, None) if dq_gap is not None else duty_gap_upper_bound(
+            q_now, u_now, flow, cold_out, hot_in)
+        duty_basis = ("MODEL_CLEAN_DT" if dq_gap is not None
+                      else (f"BOUND_ONLY_{binding}" if bound_kw is not None
+                            else f"UNAVAILABLE_{reference.get('basis') or 'NO_CLEAN_REFERENCE'}"))
         cit_gain_network = _finite((singles.get(hx) or {}).get("cit_recovery_c"))
         cit_gain_econ = _finite(econ_row.get("cit_gain_C"))
         rate_cit = _finite(plan_row.get("r_C_per_day")) or 0.0
@@ -281,6 +333,11 @@ def build_hx_scenarios(eor, network, timeseries, plan, economics, ranking, recs,
             reasons.append(f"U_relative {u_now:.2f} ต่ำกว่าเกณฑ์ {u_trigger:.2f}")
         if dq_gap:
             reasons.append(f"duty ที่หายไป ≈ {dq_gap:,.0f} kW")
+        elif bound_kw:
+            limit = ("ข้อจำกัดอุณหภูมิขาเข้าฝั่งร้อน" if binding == "APPROACH_TO_HOT_INLET"
+                     else "อัตราส่วนสมรรถนะ U_relative")
+            reasons.append(f"ยังไม่มีโมเดล clean ΔT — duty ที่คืนได้ไม่เกิน ≈ {bound_kw:,.0f} kW "
+                           f"(ขอบบนจาก{limit}) จึงไม่นำไปจัดอันดับหรือคิดเงิน")
         if cit_gain_network:
             reasons.append(f"network counterfactual คืน CIT ≈ {cit_gain_network:.2f} °C")
         if gates["evidence_status"] == "WITHIN_NOISE":
@@ -315,10 +372,16 @@ def build_hx_scenarios(eor, network, timeseries, plan, economics, ranking, recs,
                              if dt_clean is not None and dt_obs is not None else None),
                 "cold_flow_m3_h": _finite(flow), "cp_kj_kg_k": cp_used,
                 "Q_kW": _finite(q_now), "Q_gap_kW": dq_gap,
+                "Q_gap_basis": duty_basis,
+                "Q_gap_upper_bound_kW": bound_kw,
+                "Q_gap_bound_binding": binding,
+                "hot_in_C": _finite(hot_in),
+                "clean_dt_source": reference.get("basis") if not step.get("dt_clean_c") else "BRANCH_PROPAGATION",
                 "Q_clean_kW": (round(_finite(q_now) + dq_gap, 1)
                                if _finite(q_now) is not None and dq_gap is not None else None),
             },
             "recovery": {
+                "duty_recovery_basis": duty_basis,
                 "cit_gain_network_C": cit_gain_network,
                 "cit_gain_economics_C": cit_gain_econ,
                 "cit_gain_p10_C": econ_row.get("cit_gain_p10_C"),
@@ -382,6 +445,11 @@ def build_network_cascade(network, hx_rows):
         "cascade": cascade,
         "joint_cumulative": gap,
         "joint_status": status,
+        # Every combination the what-if selector may offer, keyed so the page can look one up
+        # without computing anything: "E104+E113A" -> simulated joint ΔCIT.
+        "joint_sets": {"+".join(row["hx_set"]): row
+                       for row in ((network or {}).get("joint_sets") or [])},
+        "joint_sets_status": (network or {}).get("joint_sets_status") or {},
     }
 
 
@@ -399,7 +467,10 @@ def build_top5(hx_rows, gates):
         evidence = evidence_weight.get((row["gates"] or {}).get("evidence_status"), 0.3)
         effort = effort_weight.get(row.get("effort_tier"), 0.6)
         measured = 1.15 if (row["gates"] or {}).get("cit_gain_source") == "measured" else 1.0
-        score = (cit + max(0.0, duty) / 1000.0) * evidence * effort * measured
+        # A gain smaller than the model's own reconstruction error is not a resolvable finding,
+        # so it must not outrank one that is.
+        resolution = 0.5 if row["recovery"].get("within_model_error") else 1.0
+        score = (cit + max(0.0, duty) / 1000.0) * evidence * effort * measured * resolution
         scored.append((score, row))
     scored.sort(key=lambda item: -item[0])
 
@@ -412,7 +483,11 @@ def build_top5(hx_rows, gates):
             "evidence_status": (row["gates"] or {}).get("evidence_status"),
             "cit_gain_C": recovery["cit_gain_network_C"] or recovery["cit_gain_economics_C"],
             "cit_gain_p10_C": recovery["cit_gain_p10_C"], "cit_gain_p90_C": recovery["cit_gain_p90_C"],
+            "cit_uncertainty_floor_C": recovery.get("cit_uncertainty_floor_C"),
+            "within_model_error": recovery.get("within_model_error"),
             "duty_recovery_kW": recovery["duty_recovery_kW"],
+            "duty_recovery_basis": recovery.get("duty_recovery_basis"),
+            "duty_upper_bound_kW": row["now"].get("Q_gap_upper_bound_kW"),
             "saving_thb_yr": recovery["saving_thb_yr"],
             "saving_thb_yr_p10": recovery["saving_thb_yr_p10"],
             "saving_thb_yr_p90": recovery["saving_thb_yr_p90"],
@@ -440,6 +515,8 @@ def main():
     recs = _load("cleaning_recommendations.json", [])
     simulation = _load("cit_simulation.json", {})
     topo = _load("pfd_topology.json", {})
+    mix = _load("mix_reconciliation.json", {})
+    energy = _load("energy_constant_check.json", {})
 
     if isinstance(recs, dict):
         recs = recs.get("data") or []
@@ -450,6 +527,21 @@ def main():
                                  HORIZON_DAYS)
     cascade = build_network_cascade(network, hx_rows)
 
+    # Resolution limit of every per-HX ΔCIT: the error of the reconstruction that is allowed to
+    # use past information only. A gain smaller than this cannot be separated from model error,
+    # so it is flagged on the row instead of being ranked as if it were established.
+    floor = _finite((network or {}).get("cit_uncertainty_floor_c"))
+    for row in hx_rows:
+        gain = (row["recovery"]["cit_gain_network_C"]
+                or row["recovery"]["cit_gain_economics_C"])
+        row["recovery"]["cit_uncertainty_floor_C"] = floor
+        row["recovery"]["within_model_error"] = (
+            None if floor is None or gain is None else bool(abs(gain) < floor))
+        if row["recovery"]["within_model_error"]:
+            row["reasons"].append(
+                f"ΔCIT ที่คาด ({gain:.2f} °C) เล็กกว่าความคลาดเคลื่อนของโมเดลเอง ({floor:.2f} °C) "
+                "— แยกจาก noise ของโมเดลไม่ได้")
+
     gates = {
         "network_validation_passed": ((network or {}).get("network_validation") or {}).get("passed"),
         "cleaning_event_validation_passed": (((network or {}).get("cleaning_event_validation") or {})
@@ -458,6 +550,39 @@ def main():
         "overall_acceptance_passed": (network or {}).get("overall_acceptance_passed"),
         "scheduler_replacement_allowed": (network or {}).get("scheduler_replacement_allowed"),
         "method_status": (network or {}).get("method_status"),
+        "cit_uncertainty_floor_C": floor,
+        "cleaning_efficacy": (lambda metrics: ({
+            "attributable": metrics.get("attributable"),
+            "confounded": metrics.get("confounded"),
+            "pooled": metrics.get("pooled_all_events"),
+            "confounder_counts": metrics.get("confounder_counts"),
+            "sole_blocker_counts": metrics.get("sole_blocker_counts"),
+            "data_requirement": metrics.get("data_requirement_to_pass"),
+        } if metrics.get("attributable") else None))(
+            ((network or {}).get("cleaning_event_validation") or {}).get("metrics") or {}),
+        "past_only_reconstruction": ((network or {}).get("network_validation") or {})
+                                    .get("past_only_reconstruction"),
+        "measurement_fed_step_share_median": ((network or {}).get("network_validation") or {})
+                                             .get("measurement_fed_step_share_median"),
+        "degraded_rows": ((network or {}).get("network_validation") or {}).get("degraded_rows"),
+        "energy_constant": ({
+            "status": ((energy or {}).get("verdict") or {}).get("status"),
+            "plant_constant": ((energy or {}).get("money_sensitivity") or {}).get("plant_constant"),
+            "implied_constants": ((energy or {}).get("money_sensitivity") or {}).get("implied_constants"),
+            "saving_scalers": ((energy or {}).get("money_sensitivity") or {}).get("saving_scalers_vs_published"),
+            "scaler_range": ((energy or {}).get("money_sensitivity") or {}).get("scaler_range_from_regression_ci"),
+            "findings": [{"test": f["test"], "value": f.get("value"), "detail": f["detail"]}
+                         for f in (((energy or {}).get("verdict") or {}).get("findings") or [])],
+        } if energy.get("available") else None),
+        "mix_reconciliation": ({
+            "dominant_component": ((mix or {}).get("verdict") or {}).get("dominant_component"),
+            "instrument_offset_median_c": ((mix or {}).get("instrument_offset") or {}).get("median_c"),
+            "instrument_offset_abs_max_c": ((mix or {}).get("instrument_offset") or {}).get("abs_max_c"),
+            "junction_inconsistent_rows": ((mix or {}).get("junction_consistency") or {})
+                                          .get("inconsistent_rows"),
+            "causes": [cause["cause"] for cause in (((mix or {}).get("verdict") or {}).get("causes") or [])],
+            "recommended_actions": (mix or {}).get("recommended_actions") or [],
+        } if mix else None),
     }
 
     # network-level do-nothing vs plan: the plan trajectory comes from the same constrained

@@ -168,6 +168,7 @@
 
     const data = state.payload;
     const network = data.network_validation || {};
+    const pastOnly = network.past_only_reconstruction || {};
     const eventBlock = data.cleaning_event_validation || {};
     const events = eventBlock.metrics || {};
     const coverage = data.model_coverage_gate || {};
@@ -205,9 +206,15 @@
     const shownInteractions = expanded ? interactions : interactions.slice(0, 16);
 
     const gateRows = [
-      { name: 'Unanchored reconstruction', passed: network.passed === true, detail: 'n=' + number(network.n, 0) + ' · MAE=' + number(network.mae_c, 3) + ' °C · bias=' + number(network.bias_c, 3) + ' °C · persistence=' + number(network.persistence_mae_c, 3) + ' °C' },
+      { name: 'Unanchored reconstruction', passed: network.passed === true, detail: 'n=' + number(network.n, 0) + ' · MAE=' + number(network.mae_c, 3) + ' °C · bias=' + number(network.bias_c, 3) + ' °C · persistence=' + number(network.persistence_mae_c, 3) + ' °C · ' + (network.measurement_fed_step_share_median === null || network.measurement_fed_step_share_median === undefined ? 'step source share unavailable' : (number(network.measurement_fed_step_share_median * 100, 0) + '% of steps fed by today\u2019s measurement')) },
+      // The honest test: no information from the timestamp itself. Reported as its own gate row
+      // because the unanchored residual above is a consistency check, not predictive skill.
+      { name: 'Past-only reconstruction (no same-day data)', passed: pastOnly.beats_persistence === true, detail: pastOnly.usable === true ? ('n=' + number(pastOnly.n, 0) + ' · MAE=' + number(pastOnly.mae_c, 3) + ' °C · persistence=' + number(pastOnly.persistence_mae_c, 3) + ' °C · p95=' + number(pastOnly.p95_abs_error_c, 2) + ' °C · lag=' + number(pastOnly.lag_days, 0) + ' d → ΔCIT resolution floor') : (pastOnly.reason || 'not evaluated') },
+      { name: 'Degraded per-HX ΔT steps', passed: (network.degraded_rows || 0) === 0, detail: number(network.degraded_rows, 0) + ' of ' + number(network.n, 0) + ' rows fell back to the measurement because a clean-ΔT prediction collapsed (that HX cannot be ranked on those rows)' },
       { name: 'Mix reconciliation bound', passed: network.mix_correction_bounded === true, detail: '|correction| median=' + number(network.mix_correction_abs_median_c, 3) + ' °C · max=' + number(network.mix_correction_abs_max_c, 3) + ' °C (reconciliation evidence, not recovered heat)' },
-      { name: 'Confirmed cleaning events', passed: events.passed === true, detail: 'n=' + number(events.n, 0) + ' · MAE=' + number(events.mae_c, 3) + ' °C · ' + (events.reason || events.criteria || 'criteria unavailable') },
+      // Decided on ATTRIBUTABLE events only: comparing a single-HX counterfactual against the CIT
+      // step of a 16-exchanger turnaround is the wrong comparison, not a model error.
+      { name: 'Cleaning efficacy (attributable events)', passed: events.passed === true, detail: 'attributable n=' + number((events.attributable || {}).n, 0) + ' · MAE=' + number((events.attributable || {}).mae_c, 3) + ' °C · confounded n=' + number((events.confounded || {}).n, 0) + ' (MAE=' + number((events.confounded || {}).mae_c, 3) + ' °C, excluded) · ' + (events.reason || 'criteria met') },
       { name: 'Per-HX model coverage', passed: coverage.passed === true, detail: number(coverage.accepted_assets, 0) + ' accepted / ' + number(coverage.required, 0) + ' required' },
       { name: 'Overall analytical acceptance', passed: overall, detail: data.selected_operational_method || 'NO DATA' },
       { name: 'Scheduler replacement', passed: scheduler, detail: scheduler ? 'candidate replacement permitted' : 'existing reduced-form scheduler remains authoritative' },

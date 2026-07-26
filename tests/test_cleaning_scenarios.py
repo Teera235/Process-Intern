@@ -235,3 +235,70 @@ def test_exporter_runs_last_so_it_consumes_this_run_s_artifacts():
     for upstream in ('economics (CIT->฿)', 'hybrid 16-position network model',
                      'CIT sawtooth simulation (default, unconstrained)'):
         assert labels.index(upstream) < labels.index('cleaning scenarios (clean vs no-clean)')
+
+
+# ── duty gap: claimed only where a clean-ΔT model supports it ─────────────────
+
+def test_duty_bound_takes_the_smaller_of_performance_ratio_and_hot_inlet_approach():
+    """U_relative alone implied a 19 MW recovery on a 3.4 MW exchanger; the cold stream cannot
+    leave hotter than the hot inlet, and that limit must win."""
+    ratio_only, binding = SCEN.duty_gap_upper_bound(
+        q_now=3436.0, u_relative=0.15, flow_m3_h=156.0, cold_out_c=135.0, hot_in_c=201.0)
+    assert binding == "APPROACH_TO_HOT_INLET"
+    assert ratio_only < 3436.0 * (1 / 0.15 - 1)          # the naive ratio bound is discarded
+
+    # a mildly fouled exchanger with plenty of hot-side approach is limited by the ratio instead
+    value, binding = SCEN.duty_gap_upper_bound(
+        q_now=1581.0, u_relative=0.63, flow_m3_h=127.0, cold_out_c=180.0, hot_in_c=322.0)
+    assert binding == "PERFORMANCE_RATIO"
+    assert value == pytest.approx(1581.0 * (1 / 0.63 - 1), rel=0.01)
+
+
+def test_duty_bound_is_none_when_inputs_cannot_support_it():
+    assert SCEN.duty_gap_upper_bound(None, 0.5, 100.0, 150.0, 200.0) == (None, None)
+    assert SCEN.duty_gap_upper_bound(1000.0, 1.0, 100.0, 150.0, 200.0)[0] is None   # not fouled
+    # hot inlet below the cold outlet cannot bound anything, and no ratio is available
+    assert SCEN.duty_gap_upper_bound(1000.0, None, 100.0, 220.0, 200.0) == (None, None)
+
+
+def test_published_duty_gap_is_separated_from_its_upper_bound():
+    scen = _published_scenarios()
+    if "Q_gap_basis" not in scen["per_hx"][0]["now"]:
+        pytest.skip("published generation predates the duty-gap basis")
+    modelled = bounded = 0
+    for row in scen["per_hx"]:
+        now = row["now"]
+        basis = now["Q_gap_basis"]
+        if basis == "MODEL_CLEAN_DT":
+            modelled += 1
+            assert now["Q_gap_kW"] is not None
+            assert now["Q_gap_upper_bound_kW"] is None, "a modelled gap must not also carry a bound"
+        elif str(basis).startswith("BOUND_ONLY_"):
+            bounded += 1
+            # a bound is never presented as the gap itself
+            assert now["Q_gap_kW"] is None
+            assert now["Q_gap_upper_bound_kW"] > 0
+            assert now["Q_gap_bound_binding"] in ("APPROACH_TO_HOT_INLET", "PERFORMANCE_RATIO")
+        else:
+            assert str(basis).startswith("UNAVAILABLE_")
+            assert now["Q_gap_kW"] is None and now["Q_gap_upper_bound_kW"] is None
+    assert modelled >= 8, "the clean-ΔT reference should cover most exchangers"
+    # the ranking may only consume modelled gaps
+    for entry in scen["top5"]:
+        if entry["duty_recovery_kW"] is None:
+            assert str(entry["duty_recovery_basis"]).startswith(("BOUND_ONLY_", "UNAVAILABLE_"))
+
+
+def test_clean_dt_reference_covers_exchangers_outside_the_branch_walk():
+    """E102 and the standby terminal have accepted models but no propagation step, so their
+    clean ΔT must come from the published per-HX reference."""
+    scen = _published_scenarios()
+    if "clean_dt_source" not in scen["per_hx"][0]["now"]:
+        pytest.skip("published generation predates the per-HX clean-ΔT reference")
+    off_branch = [row for row in scen["per_hx"] if not row["branch"]]
+    assert off_branch, "expected CPHT-1 exchangers with no branch"
+    resolved = [row for row in off_branch if row["now"]["dT_clean_model_C"] is not None]
+    assert resolved, "no off-branch exchanger got a clean-ΔT reference"
+    for row in resolved:
+        assert row["now"]["clean_dt_source"] in ("MODEL_AT_MEASURED_INLET", "BRANCH_PROPAGATION")
+        assert row["now"]["Q_gap_kW"] is not None

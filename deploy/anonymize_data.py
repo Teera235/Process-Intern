@@ -128,10 +128,12 @@ def main():
     # the cleaning-scenario workbench is a separate static page linked from index.html; it reads
     # the same ./data artifacts, so it needs the same DEMO flag (no backend => no snapshot
     # verification service, and its data-update actions must stay disabled).
-    if (DASH / 'scenario.html').is_file():
-        scen_html = (DASH / 'scenario.html').read_text(encoding='utf-8')
-        scen_html = scen_html.replace('<body>', '<body>\n<script>window.__DEMO__=true;</script>', 1)
-        (DEMO / 'scenario.html').write_text(scen_html, encoding='utf-8')
+    for page in ('scenario.html', 'deck.html'):
+        if not (DASH / page).is_file():
+            continue
+        markup = (DASH / page).read_text(encoding='utf-8')
+        markup = markup.replace('<body>', '<body>\n<script>window.__DEMO__=true;</script>', 1)
+        (DEMO / page).write_text(markup, encoding='utf-8')
 
     # 2) anonymized data
     leaked = []
