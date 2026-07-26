@@ -124,8 +124,16 @@ def active_terminal(state_row: pd.Series) -> str | None:
 
 def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
                    models: dict[str, EmpiricalHXModel], clean_hx: set[str] | None = None,
-                   terminal_override: str | None = None) -> dict:
-    """Propagate CPHT-2 branch temperatures and mix before the active terminal shell."""
+                   terminal_override: str | None = None, apply_mix_bias: bool = True) -> dict:
+    """Propagate CPHT-2 branch temperatures and mix before the active terminal shell.
+
+    ``apply_mix_bias`` controls the measured-mixed-temperature reconciliation. With
+    it enabled (the operating mode) the mixed temperature is anchored to the
+    measured 1TI115, which cancels every propagation error before the terminal --
+    convenient for counterfactual DIFFERENCES (both scenarios share the anchor) but
+    it makes "simulated CIT vs measured CIT" a tautology, which is why the
+    reconstruction gate must validate with ``apply_mix_bias=False``.
+    """
     clean_hx = clean_hx or set()
     inlet = row.get("1TI225.pv")
     if inlet is None or not np.isfinite(inlet):
@@ -163,7 +171,7 @@ def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
     measured_mixed = row.get("1TI115.pv")
     mix_bias = (float(measured_mixed) - calculated_mixed
                 if measured_mixed is not None and np.isfinite(measured_mixed) else 0.0)
-    mixed = calculated_mixed + mix_bias
+    mixed = calculated_mixed + (mix_bias if apply_mix_bias else 0.0)
     terminal = terminal_override or active_terminal(state_row)
     terminal_model = models.get(terminal) if terminal else None
     terminal_dt_clean = terminal_model.predict_dt(row, mixed) if terminal_model else None
@@ -183,19 +191,32 @@ def simulate_cpht2(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
     cit = mixed + terminal_dt
     return {"cit": round(cit, 4), "status": "OK", "cpht2_inlet_c": round(float(inlet), 4),
             "branches": branch_results, "calculated_mixed_c": round(calculated_mixed, 4),
-            "mix_balance_correction_c": round(mix_bias, 4), "mixed_c": round(mixed, 4), "active_terminal": terminal,
+            "mix_balance_correction_c": round(mix_bias, 4), "mix_bias_applied": bool(apply_mix_bias),
+            "mixed_c": round(mixed, 4), "active_terminal": terminal,
             "terminal_dt_clean_c": None if terminal_dt_clean is None else round(terminal_dt_clean, 4),
             "terminal_condition_factor": round(factor, 4)}
 
 
 def counterfactuals(row: pd.Series, feature_row: pd.Series, state_row: pd.Series,
-                    models: dict[str, EmpiricalHXModel]) -> tuple[list[dict], list[dict]]:
-    base = simulate_cpht2(row, feature_row, state_row, models)
+                    models: dict[str, EmpiricalHXModel],
+                    apply_mix_bias: bool = False) -> tuple[list[dict], list[dict]]:
+    """Clean-one-HX (and pairwise) CIT recovery, by re-running the whole topology.
+
+    ``apply_mix_bias`` must normally stay False. With the measured-mixed-temperature anchor
+    ENABLED, the mixed temperature is pinned to 1TI115 in both the base and the scenario, so
+    every upstream (branch) improvement is cancelled before the terminal and the recovery of
+    all non-terminal HX is **identically zero by construction** — which is exactly what the
+    published artifact showed (only E113A/E112C non-zero). Differencing two UNANCHORED
+    simulations keeps the physical propagation, at the cost of inheriting the unanchored
+    reconstruction error as the uncertainty floor (reported in network_validation).
+    """
+    base = simulate_cpht2(row, feature_row, state_row, models, apply_mix_bias=apply_mix_bias)
     base_cit = base.get("cit")
     singles = []
     for hx in [h for b in CPHT2_BRANCHES.values() for h in b] + list(TERMINAL_ALTERNATES):
         override = hx if hx in TERMINAL_ALTERNATES else None
-        result = simulate_cpht2(row, feature_row, state_row, models, {hx}, terminal_override=override)
+        result = simulate_cpht2(row, feature_row, state_row, models, {hx},
+                                terminal_override=override, apply_mix_bias=apply_mix_bias)
         gain = None if base_cit is None or result.get("cit") is None else result["cit"] - base_cit
         singles.append({"HX": hx, "cit_recovery_c": None if gain is None else round(max(0.0, gain), 4),
                         "model_status": models[hx].status, "approval_status": "CANDIDATE"})
@@ -207,7 +228,8 @@ def counterfactuals(row: pd.Series, feature_row: pd.Series, state_row: pd.Series
             if a in TERMINAL_ALTERNATES and b in TERMINAL_ALTERNATES:
                 continue
             override = a if a in TERMINAL_ALTERNATES else (b if b in TERMINAL_ALTERNATES else None)
-            pair = simulate_cpht2(row, feature_row, state_row, models, {a, b}, terminal_override=override)
+            pair = simulate_cpht2(row, feature_row, state_row, models, {a, b},
+                                  terminal_override=override, apply_mix_bias=apply_mix_bias)
             pair_gain = pair["cit"] - base_cit
             interactions.append({"hx_a": a, "hx_b": b, "pair_recovery_c": round(max(0.0, pair_gain), 4),
                                  "interaction_c": round(pair_gain - single_map[a] - single_map[b], 4)})

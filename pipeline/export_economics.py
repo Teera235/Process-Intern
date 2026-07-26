@@ -175,6 +175,70 @@ def measured_cit_gain_stats(chist, hx):
     return dict(n=len(vals), min=round(min(vals), 2), max=round(max(vals), 2))
 
 
+def measured_cit_gain_samples(chist, hx):
+    """The individual audited (non-TAM, estimable, positive) ΔCIT observations [°C]."""
+    h = (chist or {}).get('hx', {}).get(hx)
+    return [float(c['cit_measured_C']) for c in (h or {}).get('cleans', [])
+            if c.get('type') != 'TAM' and c.get('gain_estimable')
+            and c.get('cit_measured_C') is not None and c['cit_measured_C'] > 0]
+
+
+# --- uncertainty model (ASSUMED ranges, documented; design doc section 5) -------------
+UNCERTAINTY = dict(
+    n_draws=4000,
+    random_seed=20260726,
+    # Fuel/price/efficiency inputs are plant constants without an approved tolerance. The
+    # ranges below are DECLARED ASSUMPTIONS, chosen from the evidence we do have:
+    #   * STD_ENERGY: fg_flow_cross_check measured/plant ratios span ~1.9-7.0 on n=5 events,
+    #     i.e. the constant may understate the real response -- modelled lognormally with a
+    #     wide multiplicative spread rather than pretending it is exact.
+    std_energy_lognorm_sigma=0.35,
+    ng_price_rel_sd=0.15,          # THB/MMBTU procurement variation
+    decay_factor_range=(0.35, 0.65),   # benefit decays over the run; 0.5 is the plant value
+    calibration_rel_sd=0.30,       # spread of the measured/model event-study ratio
+    single_event_rel_sd=0.50,      # ΔCIT uncertainty when only ONE audited event exists
+)
+
+
+def _cit_gain_draws(rng, n, *, samples=None, point=None, rel_sd=None):
+    """ΔCIT draws: bootstrap the audited events when available, else a bounded lognormal.
+
+    With >=2 events the empirical bootstrap of the median carries the real spread. With a
+    single event (or a calibrated model value) there is no spread in the data, so an
+    explicitly ASSUMED relative uncertainty is applied instead of implying certainty.
+    """
+    if samples and len(samples) >= 2:
+        values = np.asarray(samples, dtype=float)
+        idx = rng.integers(0, values.size, size=(n, values.size))
+        return np.median(values[idx], axis=1)
+    base = float(samples[0]) if samples else float(point or 0.0)
+    if base <= 0:
+        return np.zeros(n)
+    sigma = float(rel_sd if rel_sd is not None else UNCERTAINTY['single_event_rel_sd'])
+    return base * np.exp(rng.normal(0.0, sigma, size=n) - 0.5 * sigma ** 2)
+
+
+def saving_draws(rng, cit_draws, feed_kbd):
+    """THB/year draws for a ΔCIT sample, propagating price/efficiency/decay uncertainty."""
+    n = cit_draws.size
+    std_energy = PLANT['STD_ENERGY'] * np.exp(
+        rng.normal(0.0, UNCERTAINTY['std_energy_lognorm_sigma'], size=n)
+        - 0.5 * UNCERTAINTY['std_energy_lognorm_sigma'] ** 2)
+    ng_price = PLANT['NG_PRICE'] * (1 + rng.normal(0.0, UNCERTAINTY['ng_price_rel_sd'], size=n))
+    ng_price = np.clip(ng_price, PLANT['NG_PRICE'] * 0.5, None)
+    decay = rng.uniform(*UNCERTAINTY['decay_factor_range'], size=n)
+    return np.clip(cit_draws, 0, None) * std_energy * feed_kbd * ng_price * \
+        PLANT['DAYS_PER_YEAR'] * decay
+
+
+def _percentiles(draws, digits=2):
+    if draws is None or len(draws) == 0:
+        return dict(p10=None, p50=None, p90=None)
+    p10, p50, p90 = np.percentile(draws, [10, 50, 90])
+    return dict(p10=round(float(p10), digits), p50=round(float(p50), digits),
+                p90=round(float(p90), digits))
+
+
 def estimate_cit_gain_early(q_shortfall, cit_sensitivity_degC_per_qnorm):
     """Pre-economics CIT-gain proxy: expected_CIT_gain = Q_shortfall x CIT_sensitivity.
 
@@ -241,16 +305,32 @@ def event_study_calibration(chist):
     # rather than trusting a median of a handful of noisy points
     group_ratio = {k: (v if v is not None and group_n[k] >= MIN_GROUP_N else global_ratio)
                    for k, v in group_ratio_raw.items()}
+    # A measured/model median <= 0 means the audited events did NOT show the CIT gain the
+    # model claims (for the terminal group the measured median was NEGATIVE: CIT fell after
+    # cleaning). Clipping that into +0.15 silently manufactures a benefit out of evidence
+    # that contradicts it, so the group is marked contradicted and its model fallback is
+    # BLOCKED instead (no saving is published for HX without measured history in that group).
+    contradicted = sorted(k for k, v in group_ratio.items() if v is not None and v <= 0)
     return dict(n_events=len(all_ratios), global_ratio=global_ratio,
                 group_ratio=group_ratio, group_ratio_own_group_only=group_ratio_raw,
-                group_n=group_n, min_group_n=MIN_GROUP_N, clip=list(CALIB_RATIO_CLIP))
+                group_n=group_n, min_group_n=MIN_GROUP_N, clip=list(CALIB_RATIO_CLIP),
+                contradicted_groups=contradicted,
+                calibration_status=('BLOCKED_CONTRADICTED_BY_EVENTS' if contradicted else 'CANDIDATE'))
 
 
 def calibrated_model_gain(model_C, is_terminal, calib):
     """Apply event_study_calibration()'s group ratio to a raw model estimate, clipped
-    to CALIB_RATIO_CLIP. Returns (calibrated_value, factor_used)."""
+    to CALIB_RATIO_CLIP. Returns ``(calibrated_value, factor_used)``.
+
+    Returns ``(None, None)`` when the group's own measured events contradict the model
+    (ratio <= 0): a blocked economic claim is the honest output, not a floor-clipped one.
+    """
     key = 'terminal' if is_terminal else 'non_terminal'
+    if key in ((calib or {}).get('contradicted_groups') or []):
+        return None, None
     factor = (calib or {}).get('group_ratio', {}).get(key) or (calib or {}).get('global_ratio') or 1.0
+    if factor <= 0:
+        return None, None
     factor = min(max(factor, CALIB_RATIO_CLIP[0]), CALIB_RATIO_CLIP[1])
     return model_C * factor, round(factor, 3)
 
@@ -355,7 +435,7 @@ def main():
 
     calib = event_study_calibration(chist)
 
-    cand = []
+    cand, blocked = [], []
     for r in ranking:
         meas = measured_cit_gain(chist, r['HX'])
         model = r.get('expected_CIT_gain_C')
@@ -365,12 +445,27 @@ def main():
         elif model and model > 0:
             dC, calib_factor = calibrated_model_gain(model, is_term, calib)
             src = 'model_calibrated'
+            if dC is None:
+                # measured events contradict the model for this group -> no economic claim
+                blocked.append(dict(HX=r['HX'],
+                                    group='terminal' if is_term else 'non_terminal',
+                                    model_cit_gain_C=round(float(model), 2),
+                                    reason='CALIBRATION_CONTRADICTED_BY_EVENTS'))
+                continue
         else:
             continue
         if dC is None or dC <= 0:
             continue
         cand.append((r, dC, src, calib_factor))
     cand.sort(key=lambda t: t[0].get('priority_score', 0), reverse=True)
+
+    # Uncertainty layer: every published ΔCIT/saving also carries a P10/P50/P90 built from
+    # the audited event spread (bootstrap) plus declared price/efficiency/decay assumptions,
+    # so a single-event estimate and an 11-event median are no longer displayed identically.
+    rng = np.random.default_rng(UNCERTAINTY['random_seed'])
+    n_draws = int(UNCERTAINTY['n_draws'])
+    cum_cit_draws = np.zeros(n_draws)
+    cum_yr_draws = np.zeros(n_draws)
 
     per_hx, cum_cit, cum_yr, cum_co2 = [], 0.0, 0.0, 0.0
     for i, (r, dC, src, calib_factor) in enumerate(cand, 1):
@@ -382,6 +477,15 @@ def main():
         cum_yr += yr
         cum_co2 += co2_ton_day
         gain_stats = measured_cit_gain_stats(chist, r['HX'])
+        samples = measured_cit_gain_samples(chist, r['HX']) if src == 'measured' else None
+        cit_draws = _cit_gain_draws(
+            rng, n_draws, samples=samples, point=dC,
+            rel_sd=(UNCERTAINTY['calibration_rel_sd'] if src == 'model_calibrated' else None))
+        yr_draws = saving_draws(rng, cit_draws, feed_kbd)
+        cum_cit_draws = cum_cit_draws + cit_draws
+        cum_yr_draws = cum_yr_draws + yr_draws
+        cit_interval = _percentiles(cit_draws)
+        yr_interval = _percentiles(yr_draws, digits=0)
         per_hx.append(dict(
             HX=r['HX'], rank=i,
             cit_gain_C=round(dC, 2), cit_gain_source=src,
@@ -389,6 +493,12 @@ def main():
             cit_gain_model_C=(round(float(r['expected_CIT_gain_C']), 2)
                               if r.get('expected_CIT_gain_C') else None),
             cit_gain_calibration_factor=calib_factor,
+            cit_gain_p10_C=cit_interval['p10'], cit_gain_p50_C=cit_interval['p50'],
+            cit_gain_p90_C=cit_interval['p90'],
+            saving_thb_yr_p10=yr_interval['p10'], saving_thb_yr_p50=yr_interval['p50'],
+            saving_thb_yr_p90=yr_interval['p90'],
+            uncertainty_basis=('bootstrap_of_audited_events' if samples and len(samples) >= 2
+                               else 'assumed_relative_spread'),
             saving_thb_yr=round(yr), baht_day=round(day),
             cleaning_cost=cost, cleaning_cost_assumed=COSTS_ASSUMED,
             payback_days=(round(cost / day, 1) if day > 0 else None),
@@ -400,10 +510,88 @@ def main():
             cum_co2_reduction_ton_day=round(cum_co2, 3),
         ))
 
+    # Physical-headroom check: the summed ΔCIT cannot exceed the gap between the current CIT
+    # and its target -- restoring every HX to clean cannot raise CIT past the clean-train
+    # value. A sum above the headroom means the per-HX gains double-count the same heat and
+    # must not be read as an attainable saving.
+    # Joint-simulation ceiling: the per-HX sum double-counts heat in a series train. The
+    # hybrid network artifact (published earlier in the same run) carries a JOINT ΔCIT for the
+    # top-k sets, simulated with the whole set restored at once. Use the largest usable set as
+    # the network ceiling, and refuse to use it when the joint curve is non-monotonic (a
+    # condition-factor extrapolation artefact) or the network artifact is absent.
+    network = _load('hybrid_network_model.json', {}) or {}
+    joint_rows = network.get('joint_cumulative') or []
+    joint_status = network.get('joint_cumulative_status') or {}
+    joint_generation = (network.get('_meta') or {}).get('generation_id')
+    joint_usable = bool(joint_rows) and bool(joint_status.get('monotonic', False))
+    joint_reference = (max(joint_rows, key=lambda r: r.get('k', 0)) if joint_rows else None)
+    joint_block = dict(
+        available=bool(joint_rows),
+        usable_as_ceiling=joint_usable,
+        counterfactual_basis=joint_status.get('counterfactual_basis'),
+        monotonic=joint_status.get('monotonic'),
+        network_generation_id=joint_generation,
+        k=(joint_reference or {}).get('k'),
+        hx_set=(joint_reference or {}).get('hx_set'),
+        joint_cit_recovery_c=(joint_reference or {}).get('joint_cit_recovery_c'),
+        additive_sum_c=(joint_reference or {}).get('additive_sum_c'),
+        max_additive_overstatement_pct=joint_status.get('max_additive_overstatement_pct'),
+        note=('เพดานจาก joint simulation ของ hybrid network (ชุด HX ถูกล้างพร้อมกันในแบบจำลองเดียว) — '
+              'ถ้าเส้น joint ไม่ monotonic หรือไม่มี artifact จะไม่ใช้เป็นเพดาน และต้องถือว่าผลรวมต่อ HX '
+              'เป็น upper bound เท่านั้น'),
+    )
+
+    cit_now = next((f['value'] for f in topo.get('furnace', []) if f.get('key') == 'CIT'), None)
+    cit_target = next((f.get('target') for f in topo.get('furnace', [])
+                       if f.get('key') == 'CIT' and f.get('target')), None) or 258.05
+    headroom_C = (round(float(cit_target) - float(cit_now), 2)
+                  if cit_now is not None and np.isfinite(cit_now) else None)
+    headroom_exceeded = bool(headroom_C is not None and cum_cit > headroom_C)
+
     totals = dict(n_hx=len(per_hx), cum_cit_C=round(cum_cit, 2),
                   saving_thb_yr=round(cum_yr),
                   baht_day=round(cum_yr / PLANT['DAYS_PER_YEAR']),
                   co2_reduction_ton_day=round(cum_co2, 3),
+                  cum_cit_C_p10=_percentiles(cum_cit_draws)['p10'],
+                  cum_cit_C_p50=_percentiles(cum_cit_draws)['p50'],
+                  cum_cit_C_p90=_percentiles(cum_cit_draws)['p90'],
+                  saving_thb_yr_p10=_percentiles(cum_yr_draws, digits=0)['p10'],
+                  saving_thb_yr_p50=_percentiles(cum_yr_draws, digits=0)['p50'],
+                  saving_thb_yr_p90=_percentiles(cum_yr_draws, digits=0)['p90'],
+                  uncertainty_assumptions={k: v for k, v in UNCERTAINTY.items()
+                                           if k not in ('n_draws', 'random_seed')},
+                  uncertainty_note=(
+                      'ΔCIT: bootstrap ของเหตุการณ์ที่ตรวจสอบแล้ว (n>=2) หรือค่าสมมติ spread เมื่อมี '
+                      'ข้อมูลจุดเดียว/ใช้โมเดล · ค่าเงิน: Monte Carlo บน STD_ENERGY (lognormal), '
+                      'NG price, decay factor — ทุกช่วงเป็น ASSUMPTION ยังไม่ผ่านการอนุมัติ'),
+                  cit_now_C=(round(float(cit_now), 2) if cit_now is not None else None),
+                  cit_target_C=round(float(cit_target), 2),
+                  cit_headroom_C=headroom_C,
+                  headroom_exceeded=headroom_exceeded,
+                  headroom_capped_saving_thb_yr=(round(plant_saving_yr(headroom_C))
+                                                 if headroom_exceeded and headroom_C and headroom_C > 0 else None),
+                  headroom_caveat=(
+                      'ผลรวม ΔCIT สูงกว่าช่องว่างจริงระหว่าง CIT ปัจจุบันกับเป้า — เป็นสัญญาณว่าค่าต่อ HX '
+                      'นับความร้อนก้อนเดียวกันซ้ำ ใช้ headroom_capped_saving_thb_yr เป็นเพดานที่เป็นไปได้ '
+                      'ทางกายภาพ และต้องให้ production/13 จำลองปฏิสัมพันธ์จริงก่อนใช้ตัวเลขใด ๆ'
+                      if headroom_exceeded else None),
+                  blocked_hx=blocked,
+                  joint_simulation=joint_block,
+                  # Defensible ceiling = the tightest of (additive sum, joint network
+                  # simulation, physical CIT headroom). Published separately from the sum so a
+                  # reviewer sees both the optimistic and the defensible figure.
+                  defensible_cit_gain_C=round(min(
+                      [cum_cit]
+                      + ([float(joint_block['joint_cit_recovery_c'])] if joint_usable
+                         and joint_block['joint_cit_recovery_c'] is not None else [])
+                      + ([float(headroom_C)] if headroom_C is not None and headroom_C > 0 else [])
+                  ), 2),
+                  defensible_saving_thb_yr=round(plant_saving_yr(min(
+                      [cum_cit]
+                      + ([float(joint_block['joint_cit_recovery_c'])] if joint_usable
+                         and joint_block['joint_cit_recovery_c'] is not None else [])
+                      + ([float(headroom_C)] if headroom_C is not None and headroom_C > 0 else [])
+                  ))),
                   independence_caveat=(
                       'ผลรวมนี้บวก ΔCIT ของแต่ละ HX ตรงๆ โดยสมมติว่าเป็นอิสระต่อกัน แต่ในเทรน '
                       'preheat แบบอนุกรม การล้าง HX ตัวหนึ่งจะเปลี่ยน ΔT ที่ HX ถัดไปในเทรนได้รับ '

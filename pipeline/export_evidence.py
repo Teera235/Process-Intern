@@ -159,8 +159,19 @@ def main():
                         if (v.get('flags') or {}).get('past_trigger')])
     unreliable = sorted([h for h, v in eor.get('hx', {}).items()
                          if (v.get('flags') or {}).get('unreliable')])
+    # A flag that fires on EVERY asset carries no information for triage: state that
+    # explicitly instead of letting a 16-of-16 list look like a finding (audit 2026-07-26).
+    tracked = sorted(eor.get('hx', {}))
+    saturated = sorted(name for name, flagged in (
+        ('stale_rate_hx', stale), ('past_trigger_hx', past_trig),
+        ('low_confidence_trend_hx', unreliable),
+    ) if tracked and len(flagged) == len(tracked))
     live_flags = dict(
         stale_rate_hx=stale, past_trigger_hx=past_trig, low_confidence_trend_hx=unreliable,
+        n_tracked_hx=len(tracked), saturated_flags=saturated,
+        saturation_note=('ธงเหล่านี้ติดครบทุก HX ที่ติดตาม จึงใช้แยกความรุนแรงระหว่าง HX ไม่ได้ '
+                         '— ให้ใช้ลำดับความเสี่ยง (ranking) และหลักฐานต่อ HX แทน'
+                         if saturated else None),
         note='ธงที่คำนวณจากข้อมูลปัจจุบัน — แสดงตรง ๆ ไม่ซ่อน (เช่น HX ที่อัตรา fouling มาจากรอบก่อนหน้า จะงดสรุปแนวโน้ม)')
 
     out = dict(

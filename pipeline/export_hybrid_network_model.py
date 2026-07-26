@@ -17,7 +17,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.network.datasheet import read_datasheet_diagnostics
-from src.network.hybrid import ALL_HX, counterfactuals, fit_empirical_models, simulate_cpht2
+from src.network.hybrid import (
+    ALL_HX, TERMINAL_ALTERNATES, counterfactuals, fit_empirical_models, simulate_cpht2,
+)
 
 DATA = Path(os.environ.get("CPHT_DATA_DIR", r"C:\Desktop\Bangchak Internship 2026\Data"))
 DASH = ROOT / "dashboard" / "data"
@@ -28,25 +30,87 @@ def _read(name: str) -> pd.DataFrame:
     return pd.read_csv(DATA / name, parse_dates=["Timestamp"]).set_index("Timestamp").sort_index()
 
 
+PROPAGATION_MAE_LIMIT_C = 2.0      # candidate engineering tolerance, not plant-approved
+MIX_CORRECTION_MEDIAN_LIMIT_C = 2.0
+MIX_CORRECTION_MAX_LIMIT_C = 5.0
+
+
 def _validate_network(process, features, states, models, max_rows=365):
+    """Validate the propagation itself, not an anchored identity.
+
+    The operating simulation anchors the mixed temperature to the measured 1TI115
+    (``mix_balance_correction_c``), so "simulated CIT vs measured CIT" collapses to
+    measured == measured and used to report MAE = 0.0000 / bias = 0.0000 while
+    passing the gate -- a tautology that gave false comfort in the evidence table.
+    The gate now uses the UNANCHORED reconstruction (``apply_mix_bias=False``):
+    CPHT-2 inlet plus the propagated per-HX rises must reproduce the measured CIT
+    on its own. The anchored series is retained for display only, and the size of
+    the reconciliation correction is itself a gate (design section 3.5: a large or
+    drifting correction is an INVESTIGATE condition).
+    """
     idx = process.index.intersection(features.index).intersection(states.index)
     idx = idx[process.loc[idx, "1TI116.pv"].notna()][-max_rows:]
     rows = []
     for ts in idx:
-        result = simulate_cpht2(process.loc[ts], features.loc[ts], states.loc[ts], models)
-        if result.get("cit") is not None:
-            rows.append({"timestamp": ts, "measured": float(process.at[ts, "1TI116.pv"]), "simulated": result["cit"]})
-    frame = pd.DataFrame(rows).set_index("timestamp") if rows else pd.DataFrame(columns=["measured", "simulated"])
+        anchored = simulate_cpht2(process.loc[ts], features.loc[ts], states.loc[ts], models)
+        free = simulate_cpht2(process.loc[ts], features.loc[ts], states.loc[ts], models,
+                              apply_mix_bias=False)
+        if anchored.get("cit") is None or free.get("cit") is None:
+            continue
+        measured_mixed = process.at[ts, "1TI115.pv"] if "1TI115.pv" in process.columns else np.nan
+        rows.append({"timestamp": ts,
+                     "measured": float(process.at[ts, "1TI116.pv"]),
+                     "simulated": anchored["cit"],
+                     "simulated_unanchored": free["cit"],
+                     "calculated_mixed_c": free.get("calculated_mixed_c"),
+                     "measured_mixed_c": (float(measured_mixed)
+                                          if measured_mixed is not None and np.isfinite(measured_mixed) else None),
+                     "mix_correction_c": anchored.get("mix_balance_correction_c")})
+    columns = ["measured", "simulated", "simulated_unanchored", "calculated_mixed_c",
+               "measured_mixed_c", "mix_correction_c"]
+    frame = pd.DataFrame(rows).set_index("timestamp") if rows else pd.DataFrame(columns=columns)
     if frame.empty:
         return frame, {"passed": False, "reason": "NO_VALIDATION_ROWS"}
-    mae = float(np.mean(np.abs(frame.measured - frame.simulated)))
+
+    anchored_mae = float(np.mean(np.abs(frame.measured - frame.simulated)))
+    propagation_error = frame.measured - frame.simulated_unanchored
+    propagation_mae = float(np.mean(np.abs(propagation_error)))
+    propagation_bias = float(np.mean(-propagation_error))     # simulated - measured
     persistence = frame.measured.shift(1)
     persistence_mae = float(np.mean(np.abs(frame.measured.iloc[1:] - persistence.iloc[1:])))
-    bias = float(np.mean(frame.simulated - frame.measured))
-    passed = len(frame) >= 90 and mae <= 1.0
-    return frame, {"n": len(frame), "mae_c": round(mae, 4), "persistence_mae_c": round(persistence_mae, 4),
-                   "bias_c": round(bias, 4), "passed": passed,
-                   "criteria": "topology/energy-path reconstruction: n>=90 and MAE<=1C; persistence shown only as context"}
+    correction = frame.mix_correction_c.dropna().abs()
+    correction_median = float(correction.median()) if len(correction) else float("nan")
+    correction_max = float(correction.max()) if len(correction) else float("nan")
+    correction_bounded = bool(
+        len(correction)
+        and correction_median <= MIX_CORRECTION_MEDIAN_LIMIT_C
+        and correction_max <= MIX_CORRECTION_MAX_LIMIT_C
+    )
+    beats_persistence = propagation_mae <= persistence_mae
+    passed = bool(len(frame) >= 90
+                  and propagation_mae <= PROPAGATION_MAE_LIMIT_C
+                  and beats_persistence
+                  and correction_bounded)
+    return frame, {
+        "n": len(frame),
+        "mae_c": round(propagation_mae, 4),
+        "bias_c": round(propagation_bias, 4),
+        "persistence_mae_c": round(persistence_mae, 4),
+        "beats_persistence": beats_persistence,
+        "anchored_mae_c": round(anchored_mae, 4),
+        # simulate_cpht2 rounds its outputs to 4 decimals, so the anchored identity shows
+        # up as an O(1e-5) residual rather than an exact zero.
+        "anchored_is_identity": bool(anchored_mae < 1e-3),
+        "mix_correction_abs_median_c": None if np.isnan(correction_median) else round(correction_median, 4),
+        "mix_correction_abs_max_c": None if np.isnan(correction_max) else round(correction_max, 4),
+        "mix_correction_bounded": correction_bounded,
+        "passed": passed,
+        "criteria": (f"UNANCHORED topology/energy-path reconstruction: n>=90, MAE<="
+                     f"{PROPAGATION_MAE_LIMIT_C}C, MAE<=persistence MAE, and |mix correction| "
+                     f"median<={MIX_CORRECTION_MEDIAN_LIMIT_C}C / max<={MIX_CORRECTION_MAX_LIMIT_C}C "
+                     "(candidate tolerances, not plant-approved). The anchored series is "
+                     "display-only: it is identical to the measurement by construction."),
+    }
 
 
 def _validate_events(process, features, states, models):
@@ -80,9 +144,69 @@ def _validate_events(process, features, states, models):
     return rows, metrics
 
 
+def _joint_cumulative(row, feature_row, state_row, models, singles, max_set=None):
+    """Joint ΔCIT of the top-k HX sets, simulated together (never summed).
+
+    For a series network, cleaning HX *i* changes the inlet every downstream exchanger sees,
+    so summing single-HX recoveries double-counts the same heat. This runs the full topology
+    with the whole set restored at once for k = 1..N (ordered by marginal recovery) and
+    reports the additive sum alongside, so the double-count is quantified rather than
+    assumed away.
+    """
+    base = simulate_cpht2(row, feature_row, state_row, models, apply_mix_bias=False)
+    base_cit = base.get("cit")
+    ranked = [s for s in sorted(singles, key=lambda s: -(s["cit_recovery_c"] or 0))
+              if s.get("cit_recovery_c")]
+    if base_cit is None or not ranked:
+        return []
+    terminals = [s["HX"] for s in ranked if s["HX"] in TERMINAL_ALTERNATES]
+    # only ONE terminal shell can be active, so a joint set may contain at most one
+    keep, seen_terminal = [], False
+    for s in ranked:
+        if s["HX"] in TERMINAL_ALTERNATES:
+            if seen_terminal:
+                continue
+            seen_terminal = True
+        keep.append(s)
+    if max_set:
+        keep = keep[:max_set]
+    rows, chosen = [], []
+    for step in keep:
+        chosen.append(step["HX"])
+        override = next((hx for hx in chosen if hx in TERMINAL_ALTERNATES), None)
+        joint = simulate_cpht2(row, feature_row, state_row, models, set(chosen),
+                               terminal_override=override, apply_mix_bias=False)
+        joint_cit = joint.get("cit")
+        if joint_cit is None:
+            continue
+        additive = float(sum(s["cit_recovery_c"] for s in keep[:len(chosen)]))
+        joint_gain = float(joint_cit - base_cit)
+        rows.append({
+            "k": len(chosen), "hx_set": list(chosen),
+            "joint_cit_recovery_c": round(max(0.0, joint_gain), 4),
+            "additive_sum_c": round(additive, 4),
+            "interaction_c": round(joint_gain - additive, 4),
+            "additive_overstatement_pct": (round((additive - joint_gain) / additive * 100, 1)
+                                           if additive > 0 else None),
+        })
+    # Monotonicity check: restoring MORE exchangers cannot physically lower CIT. A decrease
+    # means the empirical condition factors are being re-evaluated at inlets outside their
+    # training domain, so the joint curve is flagged rather than presented as physics.
+    for previous, current in zip(rows, rows[1:]):
+        current["monotonic_vs_previous"] = bool(
+            current["joint_cit_recovery_c"] + 1e-6 >= previous["joint_cit_recovery_c"])
+    if rows:
+        rows[0]["monotonic_vs_previous"] = True
+    return rows
+
+
 def _plots(validation, model_rows, singles, datasheet, latest_network):
     FIG.mkdir(parents=True, exist_ok=True); paths = []
-    fig, ax = plt.subplots(figsize=(11, 5)); ax.plot(validation.index, validation.measured, label="Measured CIT", lw=1.5); ax.plot(validation.index, validation.simulated, label="Hybrid simulated CIT", lw=1.2); ax.set(title="Measured vs hybrid-network CIT", ylabel="°C"); ax.legend(); ax.grid(alpha=.25)
+    fig, ax = plt.subplots(figsize=(11, 5)); ax.plot(validation.index, validation.measured, label="Measured CIT", lw=1.5)
+    if "simulated_unanchored" in validation:
+        ax.plot(validation.index, validation.simulated_unanchored, label="Unanchored reconstruction (gate)", lw=1.2)
+    ax.plot(validation.index, validation.simulated, label="Anchored simulation (identity, display only)", lw=1.0, ls=":")
+    ax.set(title="Measured vs hybrid-network CIT", ylabel="°C"); ax.legend(); ax.grid(alpha=.25)
     p=FIG/"actual_vs_simulated_cit.png"; fig.tight_layout(); fig.savefig(p,dpi=160); plt.close(fig); paths.append(str(p.relative_to(ROOT)))
 
     fig, ax = plt.subplots(figsize=(10, 6)); ordered=sorted(model_rows,key=lambda r:(r["mae_c"] is None,r["mae_c"] or 999)); ax.barh([r["HX"] for r in ordered],[r["mae_c"] or 0 for r in ordered],color=["#2a9d8f" if r["accepted"] else "#e9c46a" for r in ordered]); ax.set(title="Empirical clean ΔT model validation",xlabel="Chronological MAE (°C)")
@@ -115,6 +239,7 @@ def main():
     event_rows,event_metrics=_validate_events(process,features,states,models)
     latest=common[-1]; latest_network=simulate_cpht2(process.loc[latest],features.loc[latest],states.loc[latest],models)
     singles,interactions=counterfactuals(process.loc[latest],features.loc[latest],states.loc[latest],models)
+    joint_cumulative=_joint_cumulative(process.loc[latest],features.loc[latest],states.loc[latest],models,singles)
     datasheet=read_datasheet_diagnostics(DATA/"Data Sheet Heat Exchanger.xlsx")
     accepted_positions=sum(1 for m in models.values() if m.accepted)
     overall_pass=bool(metrics.get("passed") and event_metrics.get("passed") and accepted_positions >= 10)
@@ -126,8 +251,32 @@ def main():
              "model_coverage_gate":{"accepted_assets":accepted_positions,"required":10,"passed":accepted_positions>=10},
              "overall_acceptance_passed":overall_pass,"hx_models":model_rows,
              "latest_network":latest_network,"single_hx_counterfactuals":singles,"pairwise_interactions":interactions,
+             "joint_cumulative":joint_cumulative,
+             "joint_cumulative_status":dict(
+                 counterfactual_basis="unanchored_propagation",
+                 n_sets=len(joint_cumulative),
+                 monotonic=all(r.get("monotonic_vs_previous", True) for r in joint_cumulative),
+                 max_additive_overstatement_pct=max(
+                     [r["additive_overstatement_pct"] for r in joint_cumulative
+                      if r.get("additive_overstatement_pct") is not None] or [None]),
+                 note=("joint ΔCIT is simulated with the whole set restored at once; the additive "
+                       "sum of single-HX recoveries is reported only to quantify the double count. "
+                       "A non-monotonic curve means the empirical condition factors were evaluated "
+                       "outside their training domain — INVESTIGATE, do not schedule from it.")),
              "datasheet_diagnostics":datasheet,
-             "warnings":["Datasheet track is design-only and has partial/OCR-limited coverage.","E101G remains inferred-only.","Scheduler remains on its existing reduced-form method until network acceptance passes."],}
+             "warnings":["Datasheet track is design-only and has partial/OCR-limited coverage.",
+                         "E101G remains inferred-only.",
+                         "Scheduler remains on its existing reduced-form method until network acceptance passes.",
+                         "The operating simulation anchors the mixed temperature to measured 1TI115, so its "
+                         "CIT equals the measurement by construction; the reported reconstruction MAE is the "
+                         "UNANCHORED propagation error and the mix correction is reconciliation evidence, "
+                         "never recovered heat.",
+                         "Counterfactual recoveries are differences between two UNANCHORED simulations: with the "
+                         "measured-mix anchor enabled every non-terminal recovery is identically zero by "
+                         "construction, so the anchored variant cannot rank branch exchangers at all. They "
+                         "inherit the unanchored propagation error as their uncertainty floor.",
+                         "Multi-HX benefit must be read from joint_cumulative (whole set simulated together); "
+                         "the additive sum is published only to quantify the double count."],}
     payload["plots"]=_plots(validation,model_rows,singles,datasheet,latest_network)
     (DASH/"hybrid_network_model.json").write_text(json.dumps(payload,ensure_ascii=False,indent=2),encoding="utf-8")
     validation.reset_index().to_csv(DATA/"Hybrid_Network_CIT_Validation.csv",index=False)
