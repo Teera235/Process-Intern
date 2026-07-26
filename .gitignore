@@ -49,6 +49,13 @@ data/
 # They stay LOCAL (dashboard still works on your machine) but are never committed.
 # Publish the anonymized  demo/  folder instead (safe, fake data).
 dashboard/data/*.json
+# Published immutable snapshots + their run records are decorated COPIES of the same real
+# artifacts (real instrument tags and operating values), so they stay local for exactly the
+# same reason as dashboard/data/*.json above. Publish the anonymized demo/ folder instead.
+dashboard/snapshots/
+reports/runs/
+Data/previews/
+Data/interactive_scenarios.jsonl
 backend/uploads/
 **/uploads/
 **/backup_*/

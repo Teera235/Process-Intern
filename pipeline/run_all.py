@@ -22,7 +22,9 @@ Usage:
   python pipeline/run_all.py --input new.xlsx     # stage a new raw Excel first
   python pipeline/run_all.py --only cit_forecast_export   # just the terminal exporter
 """
-import argparse, logging, os, shutil, subprocess, sys, time
+import argparse, json, logging, os, re, shutil, subprocess, sys, tempfile, time
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,26 +47,30 @@ from src.domain.bypass import BYPASS_CONFIG
 from src.validation.topology import validate_topology
 NB   = REPO / 'notebooks'
 SRC  = REPO / 'src'
-DATA = Path(os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data'))
+DATA = Path(os.environ.get('CPHT_DATA_DIR', REPO / 'Data')).expanduser().resolve()
 DASH_DATA = REPO / 'dashboard' / 'data'
 EXECUTED_NB = REPO / 'reports' / 'executed_notebooks'
-DATA.mkdir(parents=True, exist_ok=True)
-DASH_DATA.mkdir(parents=True, exist_ok=True)
-EXECUTED_NB.mkdir(parents=True, exist_ok=True)
 RAW_INPUT = DATA / 'Process information data (2024-2026).xlsx'   # notebook 1's FILEPATH
 LOG_FILE = DATA / 'pipeline_run.log'
 
-# Structured logging alongside (not replacing) the existing console prints -- previously the
-# only record of a run was whatever terminal output happened to be visible at the time, or,
-# via the dashboard's "run full pipeline" button, backend/server.py's raw subprocess stdout
-# capture with no timestamps/levels at all. `log` below writes to LOG_FILE only (console
-# already gets the print()-based step-status lines; a StreamHandler here would just duplicate
-# them) with a timestamp + level, so a run triggered from the dashboard -- no one watching
-# the terminal -- is still diagnosable afterward from Data/pipeline_run.log.
-logging.basicConfig(
-    level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s',
-    handlers=[logging.FileHandler(LOG_FILE, encoding='utf-8')])
+# File logging is configured only after main() validates CLI arguments and creates the
+# repository-local/explicitly configured data roots. Importing this module must be side
+# effect free so tests and library consumers never create a legacy workstation path.
 log = logging.getLogger('run_all')
+
+
+def configure_file_logging():
+    DATA.mkdir(parents=True, exist_ok=True)
+    if not any(
+        isinstance(handler, logging.FileHandler)
+        and Path(handler.baseFilename) == LOG_FILE
+        for handler in log.handlers
+    ):
+        handler = logging.FileHandler(LOG_FILE, encoding='utf-8')
+        handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+        log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 # dependency-ordered chain that produces the dashboard artifacts.
 # (notebooks/eda/process_control_exploration.ipynb, crude_assay_exploration.ipynb,
@@ -126,20 +132,19 @@ POST = [
     # outputs (rul/propagation_models/reliability/drivers .json) -- only export_evidence.py
     # does, and it already runs later in this list.
     ('PHM: RUL/reliability/drivers', [sys.executable, str(REPO / 'pipeline' / 'phm_analysis.py')]),
+    # Order (2026-07-26): hybrid network BEFORE economics so the economic total can be capped by
+    # a real JOINT topology simulation instead of an additive per-HX sum, and network
+    # diagnostics stays AFTER economics because it reads economics.json.
+    ('hybrid 16-position network model', [sys.executable, str(REPO / 'pipeline' / 'export_hybrid_network_model.py')]),
     ('economics (CIT->฿)',           [sys.executable, str(REPO / 'pipeline' / 'export_economics.py')]),
     ('network condition/consequence diagnostics', [sys.executable, str(REPO / 'pipeline' / 'export_network_diagnostics.py')]),
-    ('hybrid 16-position network model', [sys.executable, str(REPO / 'pipeline' / 'export_hybrid_network_model.py')]),
     ('cleaning/bypass/TAM list',     [sys.executable, str(SRC / 'optimization' / 'cleaning_logistics.py')]),
-    ('TAM deep analysis (production/17)', [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
-                                      f'--output-dir={EXECUTED_NB}', '--ExecutePreprocessor.timeout=900',
-                                      str(NB / 'production' / '17_tam_constraint_analysis.ipynb')]),
+    ('TAM deep analysis (production/17)', ('notebook', 'production/17_tam_constraint_analysis.ipynb', 900)),
     ('cleaning schedule -> TAM2028', [sys.executable, str(REPO / 'pipeline' / 'cleaning_scheduler.py')]),
     ('cleaning schedule v2 (network)', [sys.executable, str(REPO / 'pipeline' / 'cleaning_scheduler_network.py')]),
     ('evidence & confidence surface', [sys.executable, str(REPO / 'pipeline' / 'export_evidence.py')]),
     ('engineering review package', [sys.executable, str(REPO / 'pipeline' / 'build_engineering_review.py')]),
-    ('integrated cleaning plan (production/13)', [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
-                                          f'--output-dir={EXECUTED_NB}', '--ExecutePreprocessor.timeout=600',
-                                          str(NB / 'production' / '13_cleaning_plan_optimization.ipynb')]),
+    ('integrated cleaning plan (production/13)', ('notebook', 'production/13_cleaning_plan_optimization.ipynb', 600)),
     ('CIT sawtooth simulation (default, unconstrained)', [sys.executable, str(REPO / 'pipeline' / 'export_cit_simulation.py')]),
     # last: needs forecast_6mo.json (notebook 10, CHAIN) + end_of_run/rul/propagation_models.json
     # (phm_analysis.py/export_end_of_run.py, earlier in POST) to already exist (ข้อ 4).
@@ -147,6 +152,8 @@ POST = [
 ]
 
 BACKUP_CSVS = ['Process_information_cleaned.csv', 'Process_information_with_crude.csv',
+               'Crude_property_profiled.csv', 'Crude_property_profiled.manifest.json',
+               'Crude_property_profiled_rejections.csv',
                'Feature_calculated.csv', 'Operating_State.csv', 'Feature_Q.csv',
                'Fouling_Rate_Ranking.csv', 'Fouling_Rate_By_Run.csv',
                'Cleaning_Event_Validation.csv',
@@ -170,15 +177,146 @@ def subprocess_env():
             'PYTHONPATH': pythonpath, 'CPHT_DATA_DIR': str(DATA)}
 
 
-def run_nb(nb_name, timeout):
+LEGACY_WINDOWS_ROOTS = (
+    r'C:\Desktop\Bangchak Internship 2026\furnace-optimization',
+    r'C:\Desktop\Bangchak Internship 2026\Data',
+)
+LEGACY_WINDOWS_MARKER = r'C:\Desktop\Bangchak Internship 2026'
+
+
+_PATH_TAIL = r"""(?:(?:\\\\|\\|/)[^'"\s,)\]}]*)*"""
+
+
+def _replace_legacy_roots(text, repo_root, data_root):
+    """Rewrite known legacy roots and return ``(text, replacement_count)``.
+
+    Some notebooks contain Python raw strings with single backslashes while
+    others contain doubled backslashes or forward slashes. The whole path -- root
+    AND every following segment -- is normalised to POSIX separators: rewriting
+    only the root left paths such as ``<repo>\\figures\\features``, which on POSIX
+    is one directory literally named ``figures\\features`` instead of the nested
+    audited output directory. Longer variants are handled first so the
+    repository root is never matched by the data-root pattern.
+    """
+    replacements = (
+        (LEGACY_WINDOWS_ROOTS[0], str(repo_root)),
+        (LEGACY_WINDOWS_ROOTS[1], str(data_root)),
+    )
+    total = 0
+    for legacy_root, current_root in replacements:
+        variants = sorted({
+            legacy_root,
+            legacy_root.replace('\\', '/'),
+            legacy_root.replace('\\', '\\\\'),
+        }, key=len, reverse=True)
+        for variant in variants:
+            pattern = re.compile(re.escape(variant) + _PATH_TAIL)
+
+            def _rewrite(match, _root=current_root, _variant=variant):
+                tail = match.group(0)[len(_variant):]
+                return _root + tail.replace('\\\\', '/').replace('\\', '/')
+
+            text, count = pattern.subn(_rewrite, text)
+            total += count
+    return text, total
+
+
+def _contains_legacy_windows_marker(text):
+    markers = {
+        LEGACY_WINDOWS_MARKER,
+        LEGACY_WINDOWS_MARKER.replace('\\', '/'),
+        LEGACY_WINDOWS_MARKER.replace('\\', '\\\\'),
+    }
+    return any(marker in text for marker in markers)
+
+
+@contextmanager
+def materialized_notebook(source_path, *, repo_root=REPO, data_root=DATA,
+                          temp_root=EXECUTED_NB):
+    """Yield a portable temporary notebook without mutating its source file.
+
+    Only code-cell source is rewritten.  Markdown, outputs and metadata remain
+    unchanged.  Any unresolved legacy workstation path in executable code is a
+    hard error: executing it would either read the wrong input or write outside
+    the auditable CPHT data directory.
+    """
+    source_path = Path(source_path)
+    temp_root = Path(temp_root)
+    temp_root.mkdir(parents=True, exist_ok=True)
+    notebook = json.loads(source_path.read_text(encoding='utf-8'))
+    cells = notebook.get('cells')
+    if not isinstance(cells, list):
+        raise ValueError(f'notebook has no valid cells list: {source_path}')
+
+    replacement_count = 0
+    unresolved_cells = []
+    for index, cell in enumerate(cells):
+        if not isinstance(cell, dict) or cell.get('cell_type') != 'code':
+            continue
+        source = cell.get('source', '')
+        if isinstance(source, str):
+            rewritten, count = _replace_legacy_roots(source, repo_root, data_root)
+        elif isinstance(source, list) and all(isinstance(part, str) for part in source):
+            rewritten = []
+            count = 0
+            for part in source:
+                rewritten_part, part_count = _replace_legacy_roots(part, repo_root, data_root)
+                rewritten.append(rewritten_part)
+                count += part_count
+        else:
+            raise ValueError(f'invalid code-cell source at cell {index}: {source_path}')
+        cell['source'] = rewritten
+        replacement_count += count
+        combined = rewritten if isinstance(rewritten, str) else ''.join(rewritten)
+        if _contains_legacy_windows_marker(combined):
+            unresolved_cells.append(index)
+
+    if unresolved_cells:
+        raise RuntimeError(
+            f'unresolved legacy Windows path in code cell(s) {unresolved_cells}: {source_path}'
+        )
+
+    with tempfile.TemporaryDirectory(prefix='.cpht-materialized-', dir=temp_root) as tmp_dir:
+        materialized_path = Path(tmp_dir) / source_path.name
+        materialized_path.write_text(
+            json.dumps(notebook, ensure_ascii=False, indent=1) + '\n', encoding='utf-8'
+        )
+        log.info(
+            'materialized notebook %s with %d legacy path replacement(s)',
+            source_path, replacement_count,
+        )
+        yield materialized_path
+
+
+def run_notebook_process(nb_name, timeout):
+    """Execute a portable materialized notebook and retain only its output."""
     env = subprocess_env()
     t0 = time.time()
-    r = subprocess.run(
-        [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
-         f'--output-dir={EXECUTED_NB}',
-         f'--ExecutePreprocessor.timeout={timeout}', str(NB / nb_name)],
-        capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
-    return r.returncode == 0, time.time() - t0, (r.stderr or '')[-1200:]
+    with materialized_notebook(NB / nb_name) as executable_notebook:
+        result = subprocess.run(
+            [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
+             f'--output-dir={EXECUTED_NB}',
+             f'--ExecutePreprocessor.timeout={timeout}', str(executable_notebook)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+    return result, time.time() - t0
+
+
+def run_nb(nb_name, timeout):
+    result, duration = run_notebook_process(nb_name, timeout)
+    return result.returncode == 0, duration, (result.stderr or '')[-1200:]
+
+
+def run_post_step(step):
+    """Run a script command or a notebook marker through the shared executor."""
+    if isinstance(step, tuple) and len(step) == 3 and step[0] == 'notebook':
+        result, _ = run_notebook_process(step[1], step[2])
+        return result
+    if isinstance(step, tuple):
+        raise ValueError(f'invalid POST step marker: {step!r}')
+    return subprocess.run(
+        step, capture_output=True, text=True, encoding='utf-8', errors='replace',
+        env=subprocess_env(),
+    )
 
 
 def select_chain(only=None, start=None):
@@ -206,14 +344,93 @@ def reaches_terminal(selected):
     return bool(selected) and selected[-1] == CHAIN[-1]
 
 
+@dataclass(frozen=True)
+class ArtifactBackup:
+    """Pre-run inventory and byte-for-byte backup for one mutable artifact root."""
+
+    root: Path
+    backup_dir: Path
+    original_files: frozenset[Path]
+
+    @property
+    def name(self):
+        return self.backup_dir.name
+
+
+def _transaction_files(root):
+    """Return mutable files below *root*, excluding prior transaction directories/logs."""
+    root = Path(root)
+    if not root.exists():
+        return []
+    files = []
+    for path in root.rglob('*'):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if relative.parts and relative.parts[0].startswith('backup_'):
+            continue
+        if path.resolve() == LOG_FILE.resolve():
+            continue
+        files.append(relative)
+    return sorted(files, key=lambda item: item.as_posix())
+
+
+def _create_backup(root, ts):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    original_files = frozenset(_transaction_files(root))
+    backup_dir = root / f'backup_{ts}'
+    backup_dir.mkdir(exist_ok=False)
+    for relative in original_files:
+        destination = backup_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / relative, destination)
+    return ArtifactBackup(root, backup_dir, original_files)
+
+
 def backup(ts):
-    for base, files in [(DATA, BACKUP_CSVS), (DASH_DATA, [p.name for p in DASH_DATA.glob('*.json')])]:
-        bdir = base / f'backup_{ts}'; bdir.mkdir(exist_ok=True)
-        for f in files:
-            src = base / f
-            if src.exists():
-                shutil.copy2(src, bdir / f)
-    return DATA / f'backup_{ts}', DASH_DATA / f'backup_{ts}'
+    """Capture every mutable file so rollback can restore and delete new outputs."""
+    return _create_backup(DATA, ts), _create_backup(DASH_DATA, ts)
+
+
+def restore_backup(artifact_backup):
+    """Restore overwritten/deleted files and remove files created after inventory."""
+    current_files = set(_transaction_files(artifact_backup.root))
+    for relative in sorted(current_files - artifact_backup.original_files, reverse=True):
+        (artifact_backup.root / relative).unlink(missing_ok=True)
+    for relative in artifact_backup.original_files:
+        source = artifact_backup.backup_dir / relative
+        destination = artifact_backup.root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+
+    # Prune empty directories created by failed stages, while preserving all backup dirs.
+    for directory in sorted(
+        (path for path in artifact_backup.root.rglob('*') if path.is_dir()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        relative = directory.relative_to(artifact_backup.root)
+        if relative.parts and relative.parts[0].startswith('backup_'):
+            continue
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
+
+def rollback_backups(*artifact_backups):
+    for artifact_backup in artifact_backups:
+        restore_backup(artifact_backup)
+
+
+def run_crude_producer():
+    """Build the authoritative observed crude profile before any consumer executes."""
+    return subprocess.run(
+        [sys.executable, str(REPO / 'pipeline' / 'build_crude_profile.py')],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        env=subprocess_env(),
+    )
 
 
 def main():
@@ -244,15 +461,34 @@ def main():
     topology_errors = validate_topology(BYPASS_CONFIG)
     if topology_errors:
         ap.error('topology validation failed: ' + '; '.join(topology_errors))
+
+    # Runtime directories are created only after every fail-fast CLI/topology check.
+    DATA.mkdir(parents=True, exist_ok=True)
+    DASH_DATA.mkdir(parents=True, exist_ok=True)
+    EXECUTED_NB.mkdir(parents=True, exist_ok=True)
+    configure_file_logging()
     print(f'== CPHT pipeline run {ts} ==')
     log.info(f'=== pipeline run {ts} started (args: {vars(args)}) ===')
     data_bk, dash_bk = backup(ts)
     print(f'backed up -> {data_bk.name}, {dash_bk.name}')
 
     if up is not None:
-        shutil.copy2(RAW_INPUT, data_bk / RAW_INPUT.name) if RAW_INPUT.exists() else None
         shutil.copy2(up, RAW_INPUT)
         print(f'staged new raw input: {up.name} -> {RAW_INPUT.name}')
+
+    crude_result = run_crude_producer()
+    crude_ok = crude_result.returncode == 0
+    print(f'  [{"OK " if crude_ok else "FAIL"}] {"authoritative crude profile":48s}')
+    log.info('build_crude_profile.py: %s', 'OK' if crude_ok else 'FAIL')
+    if not crude_ok:
+        detail = (crude_result.stderr or crude_result.stdout or '')[-1200:]
+        print('    ' + detail)
+        log.error('build_crude_profile.py failed:\n%s', detail)
+        if args.rollback_on_fail:
+            print(f'rolling back from {data_bk.name} ...')
+            rollback_backups(data_bk, dash_bk)
+            print('rolled back.')
+        sys.exit(1)
 
     results, failed = [], None
     for nb in chain:
@@ -281,9 +517,8 @@ def main():
                 failed = 'compute_fouling_rate.py'; break
 
     if failed and args.rollback_on_fail:
-        print(f'rolling back from {data_bk.name} …')
-        for f in data_bk.glob('*'): shutil.copy2(f, DATA / f.name)
-        for f in dash_bk.glob('*'): shutil.copy2(f, DASH_DATA / f.name)
+        print(f'rolling back from {data_bk.name} ...')
+        rollback_backups(data_bk, dash_bk)
         print('rolled back.'); sys.exit(1)
 
     # Post-processing is valid only after the terminal notebook of the SELECTED chain
@@ -305,9 +540,8 @@ def main():
                         # failure here silently didn't affect the final exit code (see below).
     if not failed and ran_terminal:
         print('post-processing (honest metrics / bands / topology):')
-        for label, cmd in POST:
-            env = subprocess_env()
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+        for label, step in POST:
+            r = run_post_step(step)
             print(f'  [{"OK " if r.returncode==0 else "FAIL"}] {label}')
             log.info(f'POST step "{label}": {"OK" if r.returncode == 0 else "FAIL"}')
             if r.returncode != 0:
@@ -329,16 +563,20 @@ def main():
         log.warning(msg)
         if args.rollback_on_fail:
             print(f'rolling back complete snapshot from {data_bk.name} after POST failure ...')
-            for f in data_bk.glob('*'):
-                shutil.copy2(f, DATA / f.name)
-            for f in dash_bk.glob('*'):
-                shutil.copy2(f, DASH_DATA / f.name)
+            rollback_backups(data_bk, dash_bk)
             print('rolled back.'); sys.exit(1)
+        # Without rollback the partial outputs stay on disk for debugging, but they must
+        # never become the active generation: publication is refused below (the publish gate
+        # itself also rejects any failed step, so this can only ever fail closed).
+        print('!! publication skipped: partial outputs are kept for debugging only')
+        log.error('publication skipped after POST failure(s): %s', post_failed)
 
-    if ran_terminal:
+    if ran_terminal and not post_failed:
         # A successful analytical run is not visible to the backend until a complete,
         # immutable snapshot passes the publication gate and its pointer is atomically moved.
         step_results = [
+            {'kind': 'producer', 'name': 'authoritative crude profile', 'ok': crude_ok},
+        ] + [
             {'kind': 'notebook', 'name': name, 'ok': ok, 'duration_seconds': round(dt, 3)}
             for name, ok, dt in results
         ] + [
@@ -355,6 +593,10 @@ def main():
         except Exception as exc:
             log.error(f'publish gate failed: {exc}')
             print(f'!! publish gate failed; previous dashboard snapshot remains active: {exc}')
+            if args.rollback_on_fail:
+                print(f'rolling back mutable outputs from {data_bk.name} after publish failure ...')
+                rollback_backups(data_bk, dash_bk)
+                print('rolled back.')
             sys.exit(1)
 
     n_ok = sum(1 for _, ok, _ in results if ok)

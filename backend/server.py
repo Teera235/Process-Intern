@@ -22,17 +22,22 @@ cleaned-process file can regenerate on its own and reports exactly what it did.
 Run:  python backend/server.py         (defaults to http://localhost:8899)
 """
 import os
+import contextlib
 import email.utils
-import json, logging, sys, subprocess, io, threading
+import json, logging, sys, subprocess, io, threading, uuid
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 import pandas as pd
 
 ROOT      = Path(__file__).resolve().parent.parent
 DASH      = ROOT / 'dashboard'
 NB        = ROOT / 'notebooks'
 SRC       = ROOT / 'src'
-DATA      = Path(os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data'))
+# Repository-local fallback: the legacy workstation default (r'C:\Desktop\...') made this
+# module create a directory literally named 'C:\Desktop\...' on macOS/Linux at import time.
+DATA      = Path(os.environ.get('CPHT_DATA_DIR') or (ROOT / 'Data')).expanduser().resolve()
 UPLOADS   = DATA / 'uploads'
 UPLOADS.mkdir(parents=True, exist_ok=True)
 TOPO_OUT  = DASH / 'data' / 'pfd_topology.json'
@@ -60,9 +65,11 @@ _full_run_proc = None
 def _safe_filename(name):
     """Return just the basename of an untrusted X-Filename header value, rejecting
     anything that would let it escape UPLOADS/ (e.g. '../../evil.py', an absolute path,
-    or a bare '..'). Previously `UPLOADS / filename` used the header value directly."""
+    a Windows-style path, or a bare '..'). Both separator styles are normalized because
+    pathlib follows the host OS and would otherwise treat backslashes as ordinary
+    characters on macOS/Linux."""
     name = (name or '').strip()
-    base = Path(name).name
+    base = Path(name.replace('\\', '/')).name
     if not base or base in ('.', '..'):
         raise ValueError("X-Filename ไม่ถูกต้อง")
     return base
@@ -87,7 +94,7 @@ log = logging.getLogger('backend.server')
 
 sys.path.append(str(ROOT))
 from src.domain.config import HX_CONFIG, CIT_TAG, TOTAL_CHARGE_TAG
-from pipeline.run_integrity import resolve_published_artifact
+from pipeline.run_integrity import published_snapshot_status, resolve_published_artifact
 from src.events.review import append_review, read_reviews
 
 sys.path.append(str(ROOT / 'pipeline'))
@@ -148,6 +155,86 @@ def validate_raw_excel(raw, filename):
     return sorted(t for t in REQUIRED_TAGS if t not in found_tags)
 
 
+def _normalized_request_path(request_target):
+    """Decode and validate an HTTP origin-form request target before routing it.
+
+    Classification must happen after decoding so encoded separators/dot segments cannot
+    bypass the immutable ``/data/`` snapshot boundary. Backslashes are rejected rather
+    than normalized because their separator semantics differ across clients/platforms.
+    """
+    parsed = urlsplit(request_target)
+    if parsed.scheme or parsed.netloc or not parsed.path.startswith('/'):
+        raise ValueError("invalid request target")
+    try:
+        path = unquote(parsed.path, errors='strict')
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid request path encoding") from exc
+    if '\x00' in path or '\\' in path:
+        raise ValueError("invalid request path separator")
+    if any(component in ('.', '..') for component in path.split('/')):
+        raise ValueError("dot segments are not allowed")
+    return path
+
+
+SCENARIO_INPUT_FILES = ('cost_overrides.json', 'cit_floor_override.json',
+                        'furnace_limit_overrides.json')
+SCENARIO_PLAN_ARTIFACT = 'cleaning_plan.json'
+SCENARIO_LOG = DATA / 'interactive_scenarios.jsonl'
+
+
+@contextlib.contextmanager
+def _transient_plan_inputs(*, commit_inputs=False):
+    """Run a what-if plan recompute without leaving a trace in publishable bytes.
+
+    ``cleaning_plan.json`` is ALWAYS restored: only a validated pipeline run may
+    produce the plan that gets published. The override input files are restored
+    too unless the caller explicitly commits them for the next pipeline run.
+    """
+    targets = [DASH / 'data' / name
+               for name in (*SCENARIO_INPUT_FILES, SCENARIO_PLAN_ARTIFACT)]
+    saved = {path: (path.read_bytes() if path.is_file() else None) for path in targets}
+    try:
+        yield
+    finally:
+        for path, original in saved.items():
+            if commit_inputs and path.name in SCENARIO_INPUT_FILES:
+                continue
+            if original is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(original)
+
+
+def append_scenario(record):
+    """Append-only audit trail for interactive what-if runs (never published)."""
+    entry = dict(record)
+    entry['scenario_id'] = uuid.uuid4().hex[:12]
+    entry['created_at'] = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+    SCENARIO_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with SCENARIO_LOG.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    log.info('interactive scenario %s recorded (%s)', entry['scenario_id'], entry.get('endpoint'))
+    return entry
+
+
+def snapshot_status_payload():
+    """Snapshot readiness for the dashboard, with repository paths redacted.
+
+    Verification reasons are produced by the publication layer and can contain
+    absolute paths; the dashboard only needs the reason, not the filesystem
+    layout of the host.
+    """
+    status = published_snapshot_status()
+    root = str(ROOT)
+    return {
+        'ready': bool(status.get('ready')),
+        'generation_id': status.get('generation_id'),
+        'snapshot': status.get('snapshot'),
+        'published_at': status.get('published_at'),
+        'errors': [str(error).replace(root, '<repo>') for error in status.get('errors') or []],
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # quieter console
         pass
@@ -173,13 +260,33 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split('?')[0]
+        try:
+            path = _normalized_request_path(self.path)
+        except ValueError:
+            return self._send(404, {'error': 'not found'})
         if path == '/api/event-reviews':
             return self._send(200, {'reviews': read_reviews(), 'identity_verified': False})
+        if path == '/api/snapshot-status':
+            return self._send(200, snapshot_status_payload())
         rel = 'index.html' if path in ('/', '') else path.lstrip('/')
-        published = resolve_published_artifact(Path(rel).name) if rel.startswith('data/') else None
-        fp = published or (DASH / rel).resolve()
-        if not str(fp).startswith(str(DASH.resolve())) or not fp.is_file():
+        if rel.startswith('data/'):
+            # Analytical artifacts are served ONLY from a fully verified immutable
+            # snapshot: pointer present, manifest intact, every artifact hash and the
+            # generation lineage matching, and no failed step in the published run.
+            # Any failure (including "not published yet") fails closed rather than
+            # falling back to the mutable dashboard/data working copy, which can hold
+            # a mixture of runs or the partial outputs of a failed one.
+            status = snapshot_status_payload()
+            if not status['ready']:
+                return self._send(409, {'error': 'no verified published snapshot',
+                                        'snapshot_status': status})
+            fp = resolve_published_artifact(Path(rel).name)
+            if fp is None:
+                return self._send(404, {'error': 'artifact not present in published snapshot',
+                                        'snapshot_status': status})
+        else:
+            fp = (DASH / rel).resolve()
+        if DASH.resolve() not in fp.parents or not fp.is_file():
             return self._send(404, {'error': 'not found'})
         # Last-Modified lets the dashboard detect when /api/run's "quick update" (topology
         # only) has left pfd_topology.json newer than hx_ranking.json/economics.json --
@@ -225,18 +332,41 @@ class Handler(BaseHTTPRequestHandler):
             df.to_csv(UPLOADS / 'last_cleaned.csv')  # normalized CSV the builder reads
             PARAMS_OUT.write_text(json.dumps(params, ensure_ascii=False, indent=2), encoding='utf-8')
 
-            # regenerate topology + furnace from the uploaded data
+            # Preview-only topology rebuild. Serving reads exclusively from the verified
+            # immutable snapshot, so writing pfd_topology.json into the working copy would
+            # be invisible in the UI AND would poison the next publication (an artifact
+            # produced outside the validated chain). Build into a scratch file instead and
+            # return the preview in the response; publication still requires a full run.
+            preview_dir = DATA / 'previews'
+            preview_dir.mkdir(parents=True, exist_ok=True)
+            preview_out = preview_dir / f'pfd_topology_preview_{uuid.uuid4().hex[:8]}.json'
             r = subprocess.run([sys.executable, str(SRC / 'reporting' / 'dashboard_topology.py'),
-                                str(UPLOADS / 'last_cleaned.csv'), str(TOPO_OUT)],
+                                str(UPLOADS / 'last_cleaned.csv'), str(preview_out)],
                                capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
+                preview_out.unlink(missing_ok=True)
                 return self._send(500, {'error': 'topology rebuild failed', 'detail': r.stderr[-800:]})
+            try:
+                topology_preview = json.loads(preview_out.read_text(encoding='utf-8'))
+            finally:
+                preview_out.unlink(missing_ok=True)
+            scenario = append_scenario({
+                'endpoint': '/api/run',
+                'uploaded_file': filename,
+                'rows': int(len(df)),
+                'last_timestamp': str(df.index.max()),
+                'params': params,
+            })
 
             self._send(200, {
                 'ok': True,
-                'message': f'อัปเดตแล้วจาก {filename} ({len(df)} แถว, ล่าสุด {df.index.max()})',
-                'refreshed': ['pfd_topology.json (P&ID + furnace)', 'opt_params.json'],
-                'note': 'การจัดอันดับ/พยากรณ์เต็มรูปแบบต้องรัน pipeline (notebooks 01->02->08->06->13)',
+                'message': (f'ตรวจไฟล์ {filename} แล้ว ({len(df)} แถว, ล่าสุด {df.index.max()}) '
+                            '— แสดงเป็น preview เท่านั้น'),
+                'transient': True,
+                'topology_preview': topology_preview,
+                'scenario_id': scenario['scenario_id'],
+                'note': ('ผลนี้ยังไม่ถูกเผยแพร่: snapshot ที่ dashboard ใช้จะเปลี่ยนเมื่อรัน '
+                         'full pipeline สำเร็จและผ่านด่านตรวจสอบเท่านั้น (ปุ่ม "รัน pipeline เต็ม")'),
             })
         except ValueError as e:
             self._send(422, {'error': str(e)})
@@ -262,7 +392,16 @@ class Handler(BaseHTTPRequestHandler):
         actually re-run production/13_cleaning_plan_optimization.ipynb's optimizer (not a client-side approximation) so the
         returned schedule/priority genuinely reflects the new inputs. Blocking — takes
         ~10-30s (longer with a tight CIT floor/limit, since that adds SLSQP constraints);
-        the dashboard shows a loading state while this runs."""
+        the dashboard shows a loading state while this runs.
+
+        The result is a TRANSIENT what-if: notebook 13 must write through
+        dashboard/data (its published contract), so this endpoint restores every
+        publishable byte afterwards via `_transient_plan_inputs`. Previously the
+        scenario plan stayed on disk and the next pipeline run published it as if
+        the pipeline had produced it, with the override inputs invisible in the run
+        manifest. Scenario inputs are appended to an audit log instead, and only
+        an explicit `commit: true` keeps the override INPUT files for the next
+        validated run (never the plan artifact itself)."""
         try:
             n = int(self.headers.get('Content-Length', 0))
             raw = self.rfile.read(n) if n else b'{}'
@@ -277,46 +416,65 @@ class Handler(BaseHTTPRequestHandler):
                 # passthrough (writes whatever shape it's given) so no schema change needed here.
                 return self._send(422, {'error': 'overrides ต้องเป็น object {HX: cost | {"methods":[...]}}'})
 
-            overrides_path = DASH / 'data' / 'cost_overrides.json'
-            overrides_path.write_text(json.dumps(overrides, ensure_ascii=False, indent=1), encoding='utf-8')
-
-            cit_floor_path = DASH / 'data' / 'cit_floor_override.json'
             cit_floor_C = body.get('cit_floor_C')
             if cit_floor_C is not None:
                 try:
                     cit_floor_C = float(cit_floor_C)
                 except (TypeError, ValueError):
                     return self._send(422, {'error': 'cit_floor_C ต้องเป็นตัวเลข'})
-                cit_floor_path.write_text(json.dumps({'max_deficit_C': cit_floor_C}, indent=1), encoding='utf-8')
-            elif cit_floor_path.exists():
-                cit_floor_path.unlink()   # no override in this request -> fall back to production/13_cleaning_plan_optimization.ipynb's default
-
-            furnace_limit_path = DASH / 'data' / 'furnace_limit_overrides.json'
             furnace_limits = body.get('furnace_limit_overrides')
-            if furnace_limits:
-                if not isinstance(furnace_limits, dict):
-                    return self._send(422, {'error': 'furnace_limit_overrides ต้องเป็น object {key: limit}'})
-                furnace_limit_path.write_text(json.dumps(furnace_limits, ensure_ascii=False, indent=1), encoding='utf-8')
-            elif furnace_limit_path.exists():
-                furnace_limit_path.unlink()   # no override in this request -> fall back to pfd_topology.json's static limit
+            if furnace_limits and not isinstance(furnace_limits, dict):
+                return self._send(422, {'error': 'furnace_limit_overrides ต้องเป็น object {key: limit}'})
+            commit_inputs = body.get('commit') is True
 
-            env = _subprocess_env()
-            r = subprocess.run(
-                [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
-                 f'--output-dir={EXECUTED_NB}',
-                 '--ExecutePreprocessor.timeout=420',
-                 str(NB / 'production' / '13_cleaning_plan_optimization.ipynb')],
-                capture_output=True, text=True, env=env, timeout=440)
-            if r.returncode != 0:
-                return self._send(500, {'error': 'production/13_cleaning_plan_optimization.ipynb recompute failed', 'detail': (r.stderr or '')[-1500:]})
+            overrides_path = DASH / 'data' / 'cost_overrides.json'
+            cit_floor_path = DASH / 'data' / 'cit_floor_override.json'
+            furnace_limit_path = DASH / 'data' / 'furnace_limit_overrides.json'
 
-            plan = json.loads((DASH / 'data' / 'cleaning_plan.json').read_text(encoding='utf-8'))
+            with _transient_plan_inputs(commit_inputs=commit_inputs):
+                overrides_path.write_text(
+                    json.dumps(overrides, ensure_ascii=False, indent=1), encoding='utf-8')
+                if cit_floor_C is not None:
+                    cit_floor_path.write_text(
+                        json.dumps({'max_deficit_C': cit_floor_C}, indent=1), encoding='utf-8')
+                elif cit_floor_path.exists():
+                    cit_floor_path.unlink()   # fall back to notebook 13's default floor
+                if furnace_limits:
+                    furnace_limit_path.write_text(
+                        json.dumps(furnace_limits, ensure_ascii=False, indent=1), encoding='utf-8')
+                elif furnace_limit_path.exists():
+                    furnace_limit_path.unlink()   # fall back to pfd_topology.json's static limit
+
+                env = _subprocess_env()
+                r = subprocess.run(
+                    [sys.executable, '-m', 'nbconvert', '--to', 'notebook', '--execute',
+                     f'--output-dir={EXECUTED_NB}',
+                     '--ExecutePreprocessor.timeout=420',
+                     str(NB / 'production' / '13_cleaning_plan_optimization.ipynb')],
+                    capture_output=True, text=True, env=env, timeout=440)
+                if r.returncode != 0:
+                    return self._send(500, {'error': 'production/13_cleaning_plan_optimization.ipynb recompute failed',
+                                            'detail': (r.stderr or '')[-1500:]})
+                plan = json.loads((DASH / 'data' / 'cleaning_plan.json').read_text(encoding='utf-8'))
+
+            scenario = append_scenario({
+                'endpoint': '/api/recompute-plan',
+                'overrides': overrides,
+                'cit_floor_C': cit_floor_C,
+                'furnace_limit_overrides': furnace_limits or None,
+                'commit_inputs': commit_inputs,
+                'plan_hx_count': len(plan.get('per_hx') or []),
+            })
             floor_msg = f' · CIT floor {cit_floor_C}°C' if cit_floor_C is not None else ''
             fg_msg = f' · FG_FLOW limit {furnace_limits["FG_FLOW"]}t/h' if furnace_limits and furnace_limits.get('FG_FLOW') is not None else ''
             self._send(200, {
                 'ok': True,
                 'message': f'คำนวณใหม่แล้วด้วยค่าล้าง {len(overrides)} HX ที่แก้{floor_msg}{fg_msg}',
                 'plan': plan,
+                'scenario_id': scenario['scenario_id'],
+                'transient': True,
+                'note': ('ผลนี้เป็น what-if ชั่วคราว (ไม่ทับ snapshot ที่เผยแพร่) — '
+                         'ถ้าต้องการให้เป็นแผนที่เผยแพร่ ต้องรัน pipeline เต็มอีกครั้ง'),
             })
         except subprocess.TimeoutExpired:
             self._send(504, {'error': 'คำนวณใหม่ใช้เวลานานเกินไป (>440s)'})

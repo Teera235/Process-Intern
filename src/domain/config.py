@@ -8,6 +8,7 @@ in 01_data_cleaning.ipynb; that's the failure mode this module exists to
 prevent going forward.
 """
 import os
+from pathlib import Path
 
 # CPHT-1: preheats crude ahead of the desalter
 CPHT_1_HX = ['E101AB', 'E101CD', 'E101EF', 'E101G', 'E102']
@@ -73,9 +74,14 @@ PARALLEL_SHELL_GROUPS = [('E113A', 'E112C')]
 CIT_TAG = '1TI116.pv'
 TOTAL_CHARGE_TAG = '1fi005.pv'
 
-DATA_DIR = os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data')
-PROCESS_WITH_CRUDE_CSV = DATA_DIR + r'\Process_information_with_crude.csv'
-OPERATING_STATE_CSV = DATA_DIR + r'\Operating_State.csv'
+# Data root: the orchestrator always exports CPHT_DATA_DIR (pipeline/run_all.py's
+# subprocess_env), so notebooks/scripts resolve the same auditable directory. The fallback
+# is repository-local rather than a workstation path, and joins use os.path.join: string
+# concatenation with a '\' separator produced paths like '<root>\Operating_State.csv',
+# which on POSIX is a single filename containing a backslash, not a nested path.
+DATA_DIR = os.environ.get('CPHT_DATA_DIR') or str(Path(__file__).resolve().parents[2] / 'Data')
+PROCESS_WITH_CRUDE_CSV = os.path.join(DATA_DIR, 'Process_information_with_crude.csv')
+OPERATING_STATE_CSV = os.path.join(DATA_DIR, 'Operating_State.csv')
 
 # --- TAM/shutdown-window detection (01_data_cleaning.ipynb section 4.1) --------------
 # Previously hardcoded inline in the notebook cell only -- moved here following this
