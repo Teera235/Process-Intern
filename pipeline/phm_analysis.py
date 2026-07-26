@@ -32,6 +32,13 @@ from src.validation.nb_audit import classify_rate_source, leave_run_out_cv
 from src.validation import threshold_backtest as TB
 from src.models import survival as SV
 from src.models import uncertainty as UN
+from src.features.crude_profile import load_and_align_crude_profile
+from src.features.deviation_signal import (
+    CONVENTION_NOTE as DEV_CONVENTION_NOTE,
+    NOT_PROJECTABLE_STATUSES as DEV_NOT_PROJECTABLE,
+    STATUS_OK as DEV_STATUS_OK,
+    validate_threshold_comparison,
+)
 
 rng = np.random.default_rng(C.RANDOM_SEED)
 
@@ -45,7 +52,6 @@ if 'rate_kW_per_day' not in ttc.columns and 'rate_degC_per_day' in ttc.columns:
     # Values were already Q-duty kW/day; only the legacy column label was wrong.
     ttc = ttc.rename(columns={'rate_degC_per_day': 'rate_kW_per_day'})
 fr  = pd.read_csv(DATA / 'Fouling_Rate_By_Run.csv')
-crude = pd.read_csv(DATA / 'Crude_property_profiled.csv', parse_dates=['Date']).set_index('Date').sort_index()
 HXES = sorted(dev['HX'].dropna().unique())
 
 # Event/censoring taxonomy (ข้อ 11), consumed by the threshold-crossing backtest (ข้อ 5).
@@ -197,6 +203,24 @@ def run_c2():
         # it were as trustworthy as one backed by a gated-reliable run.
         cls_state, _ = classify_rate_source(fr, hx, CUR_RUN_BY_HX.get(hx))
         rate_source = cls_state if cls_state else 'unreliable_current_fit'
+        # Signal-convention gate (src/features/deviation_signal.py): a threshold distance is
+        # only meaningful when the deviation signal is referenced to its run's clean start and
+        # its current value is not below that reference. Otherwise publish NO interval, no
+        # probabilities -- an unreferenced/negative residual against a positive threshold used
+        # to yield a confident-looking P50 out of an incoherent comparison.
+        signal_status = validate_threshold_comparison(cur, thr)
+        reference_status = str(row.get('deviation_reference_status', DEV_STATUS_OK) or DEV_STATUS_OK)
+        if signal_status in DEV_NOT_PROJECTABLE or reference_status != DEV_STATUS_OK:
+            out[hx] = dict(past_threshold=None, p10=None, p50=None, p90=None,
+                           **{f'prob_{h}': None for h in C.HORIZONS},
+                           current_deviation=round(cur, 2), threshold=round(thr, 2),
+                           rate_source=rate_source, signal_threshold_status=signal_status,
+                           deviation_reference_status=reference_status,
+                           forecast_status='SIGNAL_NOT_COMPARABLE',
+                           note=('deviation signal is not comparable with its threshold '
+                                 '(unreferenced run or value below the clean reference) — '
+                                 'no crossing forecast is published'))
+            continue
         if cur >= thr:
             out[hx] = dict(past_threshold=True, p10=0, p50=0, p90=0,
                            **{f'prob_{h}': 100.0 for h in C.HORIZONS},
@@ -249,7 +273,18 @@ def run_c3():
     pool_dur = durs['duration_days'].to_numpy(float)
     pool_obs = (~durs['censored'].astype(bool)).to_numpy()
     n_censored_pool = int(durs['censored'].astype(bool).sum())
-    _, k_p, s_p, _ = SV.fit_weibull_censored(pool_dur, pool_obs)
+    wf_pool, k_p, s_p, _ = SV.fit_weibull_censored(pool_dur, pool_obs)
+    # Is an increasing (fouling-like) hazard actually supported? A pooled shape below 1 is
+    # usually an artefact of pooling assets with different cycle lengths plus heavy
+    # censoring, so publish the CI, the scale-free (per-asset-normalised) shape, and an
+    # explicit usage status instead of plotting a decreasing hazard as if it were physics.
+    shape_ci_pool = SV._shape_confidence_interval(wf_pool)
+    n_observed_pool = int(pool_obs.sum())
+    hazard_status, hazard_reason = SV.hazard_assessment(
+        k_p, shape_ci_pool, n_events=n_observed_pool)
+    k_free, ci_free, n_free = SV.scale_free_pooled_shape(
+        pool_dur, pool_obs, durs['HX'].to_numpy(object))
+    usable_for_planning = hazard_status == 'INCREASING_CONFIRMED'
 
     # current age per HX = last days_on_duty of its current run
     age = {}
@@ -262,8 +297,19 @@ def run_c3():
     def hazard(t, k, s): return float((k / s) * (max(t, 1e-6) / s) ** (k - 1))
     out = {'_pooled': dict(shape=round(k_p, 3), scale=round(s_p, 1),
                            mtbc=round(s_p * gammafn(1 + 1 / k_p), 1), n=int(len(pool_dur)),
-                           n_censored=n_censored_pool),
-           'censoring_method': censoring_method}
+                           n_censored=n_censored_pool, n_observed=n_observed_pool,
+                           shape_ci=[None if v is None else round(v, 3) for v in shape_ci_pool],
+                           shape_scale_free=None if k_free is None else round(k_free, 3),
+                           shape_scale_free_ci=[None if v is None else round(v, 3) for v in ci_free],
+                           shape_scale_free_n=n_free,
+                           hazard_status=hazard_status, hazard_reason=hazard_reason,
+                           usable_for_age_based_planning=usable_for_planning,
+                           restricted_mean_days=(None if (rmst := SV.restricted_mean_duration(pool_dur, pool_obs)) is None
+                                                 else round(float(rmst), 1))),
+           'censoring_method': censoring_method,
+           'usable_for_age_based_planning': usable_for_planning,
+           'hazard_status': hazard_status,
+           'hazard_reason': hazard_reason}
     for hx in HXES:
         sub = durs[durs.HX == hx]
         sub_dur = sub['duration_days'].to_numpy(float)
@@ -284,9 +330,16 @@ def run_c3():
                 _, km_curve = SV.fit_km(sub_dur, sub_obs)
             except Exception:
                 km_curve = []
+        hx_status, hx_reason = SV.hazard_assessment(k, n_events=int(sub_obs.sum()))
         out[hx] = dict(shape=round(k, 3), scale=round(s, 1), mtbc=round(mtbc, 1),
-                       n_runs=int(n), n_censored=n_cens, confidence=conf, days_on_duty=round(t0, 0),
+                       n_runs=int(n), n_censored=n_cens, n_observed=int(sub_obs.sum()),
+                       confidence=conf, days_on_duty=round(t0, 0),
                        hazard_now_per1000d=round(hazard(t0, k, s) * 1000, 3), **probs,
+                       hazard_status=hx_status, hazard_reason=hx_reason,
+                       # age-based risk is a cross-check unless the pooled hazard direction is
+                       # statistically established (see _pooled.hazard_status)
+                       usable_for_age_based_planning=bool(usable_for_planning
+                                                          and hx_status == 'INCREASING_CONFIRMED'),
                        curve=curve, km_curve=km_curve)
     return out
 
@@ -295,9 +348,21 @@ def run_c4():
     from sklearn.ensemble import GradientBoostingRegressor
     from sklearn.dummy import DummyRegressor
     from sklearn.preprocessing import StandardScaler
+
+    crude_result = load_and_align_crude_profile(
+        dev['Timestamp'],
+        DATA / 'Crude_property_profiled.csv',
+    )
+    dev_with_crude = dev.copy()
+    for column in C.CRUDE_FEATURES:
+        dev_with_crude[f'_crude_{column}'] = crude_result.frame[column].to_numpy()
+    dev_with_crude['_crude_alignment_status'] = (
+        crude_result.frame['crude_alignment_status'].to_numpy()
+    )
+
     rows = []
     for hx in HXES:
-        d = dev[dev.HX == hx].dropna(subset=['run_id'])
+        d = dev_with_crude[dev_with_crude.HX == hx].dropna(subset=['run_id'])
         for r in d['run_id'].unique():
             rr = d[d.run_id == r]
             fr_row = fr[(fr.HX == hx) & (fr.Run == r)]
@@ -306,13 +371,16 @@ def run_c4():
             rate = float(fr_row['dRf_per_day'].iloc[0])
             if not np.isfinite(rate):
                 continue
-            dr = rr['Timestamp']
-            ca = crude.reindex(pd.date_range(dr.min(), dr.max())).ffill().bfill().mean(numeric_only=True)
+            # Average only the assay values that the shared backward-only
+            # alignment marked available at the actual process timestamps.
+            # Stale/unavailable rows carry NaN properties and cannot influence
+            # this run-level driver record.
+            ca = rr[[f'_crude_{c}' for c in C.CRUDE_FEATURES]].mean(numeric_only=True)
             rows.append(dict(HX=hx, target=rate,
                              film_temp=float(((rr['cold_in'] + rr['cold_out']) / 2).mean()),
                              flow=float(rr['cold_flow'].mean()),
                              duration=float(rr['days_on_duty'].max()),
-                             **{c: float(ca.get(c, np.nan)) for c in C.CRUDE_FEATURES}))
+                             **{c: float(ca.get(f'_crude_{c}', np.nan)) for c in C.CRUDE_FEATURES}))
     df = pd.DataFrame(rows).dropna()
     feats = ['film_temp', 'flow', 'duration'] + C.CRUDE_FEATURES
     X = df[feats].to_numpy(float); y = df['target'].to_numpy(float)
@@ -360,6 +428,7 @@ def run_c4():
                 cv_r2_mean=cv_r2_mean_grouped, cv_r2_sd=cv_gb.get('r2_sd'),
                 baseline_r2_mean=baseline_r2_mean, show_in_dashboard=show_in_dashboard,
                 drivers=drivers, levers=levers,
+                crude_alignment_audit=crude_result.audit,
                 note='n=%d runs · leave-HX-out CV (was leaky within-HX KFold before 2026-07-20) · '
                      'R2 may be low/negative with few HX -- shown only if it beats the constant-mean '
                      'baseline (show_in_dashboard) · associative, not causation' % len(df))
@@ -369,8 +438,16 @@ def main():
     print('PHM analysis...')
     c1 = run_c1(); (DASH / 'propagation_models.json').write_text(json.dumps(c1, ensure_ascii=False, indent=1), encoding='utf-8')
     print(f'  C1 propagation: {len(c1["per_hx"])} HX, best overall = {c1["best_overall_model"]}, backtest={c1["backtest_rmse_days"]}')
-    c2 = run_c2(); (DASH / 'rul.json').write_text(json.dumps(c2, ensure_ascii=False, indent=1), encoding='utf-8')
-    atrisk = [h for h, v in c2.items() if v.get('prob_90', 0) >= 50]
+    c2 = run_c2()
+    # publish the signal convention alongside the numbers so a reviewer can check the sign
+    # rule without reading the producer notebook
+    c2['_signal_convention'] = DEV_CONVENTION_NOTE
+    c2['_not_comparable_hx'] = sorted(
+        hx for hx, v in c2.items()
+        if isinstance(v, dict) and v.get('forecast_status') == 'SIGNAL_NOT_COMPARABLE')
+    (DASH / 'rul.json').write_text(json.dumps(c2, ensure_ascii=False, indent=1), encoding='utf-8')
+    atrisk = [h for h, v in c2.items()
+              if isinstance(v, dict) and (v.get('prob_90') or 0) >= 50]
     print(f'  C2 RUL: {len(c2)} HX, >=50% clean-prob within 90d: {atrisk}')
     c3 = run_c3(); (DASH / 'reliability.json').write_text(json.dumps(c3, ensure_ascii=False, indent=1), encoding='utf-8')
     print(f'  C3 reliability: pooled Weibull shape={c3["_pooled"]["shape"]} scale={c3["_pooled"]["scale"]} MTBC={c3["_pooled"]["mtbc"]}d')

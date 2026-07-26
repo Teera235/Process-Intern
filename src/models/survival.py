@@ -38,6 +38,108 @@ def fit_km(durations, event_observed):
     return kmf, curve
 
 
+def _shape_confidence_interval(wf):
+    """(lower, upper) 95% CI of the Weibull shape, or (None, None) if unavailable."""
+    try:
+        summary = wf.summary
+        row = summary.loc["rho_"]
+        lower = float(row.get("coef lower 95%"))
+        upper = float(row.get("coef upper 95%"))
+        if np.isfinite(lower) and np.isfinite(upper):
+            return lower, upper
+    except Exception:
+        pass
+    return None, None
+
+
+def hazard_assessment(shape, shape_ci=(None, None), *, min_events=5, n_events=None):
+    """Is an *increasing* hazard (wear-out, i.e. fouling-like) statistically supported?
+
+    Fouling should produce shape > 1 (hazard of needing a clean grows with days on duty).
+    A fitted shape below 1 says the opposite (infant mortality), which for run durations
+    is almost always an artefact: pooling assets with very different scales biases the
+    shape downward (unobserved heterogeneity / frailty), and heavy right-censoring makes
+    the estimate fragile. Returns a status string plus the reason, so consumers can refuse
+    to present age-based risk instead of quietly plotting a decreasing hazard.
+    """
+    lower, upper = shape_ci if shape_ci else (None, None)
+    if shape is None or not np.isfinite(shape):
+        return "NO_DATA", "no fitted shape"
+    if n_events is not None and n_events < min_events:
+        return "INSUFFICIENT_EVENTS", (
+            f"only {n_events} observed (uncensored) run end(s); >= {min_events} required "
+            "before an age-based hazard claim")
+    if lower is not None and lower > 1.0:
+        return "INCREASING_CONFIRMED", f"shape CI [{lower:.2f}, {upper:.2f}] lies above 1"
+    if upper is not None and upper < 1.0:
+        return "DECREASING_NOT_PLAUSIBLE", (
+            f"shape CI [{lower:.2f}, {upper:.2f}] lies below 1 — a decreasing hazard is not "
+            "physically plausible for fouling; treat as pooling heterogeneity/censoring "
+            "artefact, not as evidence that older runs are safer")
+    if shape < 1.0:
+        return "INCONCLUSIVE_BELOW_1", (
+            f"point shape {shape:.2f} < 1 with a CI spanning 1 — hazard direction unresolved")
+    return "INCONCLUSIVE", (
+        f"shape {shape:.2f} with a CI spanning 1 — increasing hazard not statistically "
+        "established")
+
+
+def restricted_mean_duration(durations, event_observed, horizon=None):
+    """Censoring-aware mean run duration (Kaplan-Meier RMST).
+
+    The plain arithmetic mean treats a right-censored run as if it had ended, which
+    understates the true mean because a censored run's failure time is >= its observed
+    duration. Used for the low-n per-HX scale fallback.
+    """
+    durations = np.asarray(durations, dtype=float)
+    event_observed = np.asarray(event_observed, dtype=bool)
+    if durations.size == 0:
+        return None
+    if horizon is None:
+        horizon = float(np.max(durations))
+    if horizon <= 0:
+        return None
+    kmf = KaplanMeierFitter()
+    kmf.fit(durations, event_observed=event_observed)
+    try:
+        from lifelines.utils import restricted_mean_survival_time
+
+        rmst = float(restricted_mean_survival_time(kmf, t=horizon))
+    except Exception:
+        return float(np.mean(durations))
+    return rmst if np.isfinite(rmst) and rmst > 0 else float(np.mean(durations))
+
+
+def scale_free_pooled_shape(durations, event_observed, hx_labels):
+    """Pooled shape after removing per-asset scale differences.
+
+    Each duration is divided by its own HX's median duration before the pooled fit, so a
+    shape below 1 that is merely the signature of pooling short-cycling and long-cycling
+    assets together shows up as a much larger scale-free shape. Returns
+    ``(shape, (lower, upper), n)`` or ``(None, (None, None), 0)``.
+    """
+    durations = np.asarray(durations, dtype=float)
+    event_observed = np.asarray(event_observed, dtype=bool)
+    labels = np.asarray(hx_labels, dtype=object)
+    if durations.size == 0 or labels.size != durations.size:
+        return None, (None, None), 0
+    scaled = np.full(durations.shape, np.nan, dtype=float)
+    for label in np.unique(labels):
+        mask = labels == label
+        median = float(np.median(durations[mask]))
+        if median > 0:
+            scaled[mask] = durations[mask] / median
+    usable = np.isfinite(scaled) & (scaled > 0)
+    if usable.sum() < 3:
+        return None, (None, None), int(usable.sum())
+    try:
+        wf = WeibullFitter()
+        wf.fit(scaled[usable], event_observed=event_observed[usable])
+        return float(wf.rho_), _shape_confidence_interval(wf), int(usable.sum())
+    except Exception:
+        return None, (None, None), int(usable.sum())
+
+
 def fit_weibull_censored(durations, event_observed):
     """lifelines.WeibullFitter equivalent of the old `scipy.stats.weibull_min.fit(..., floc=0)`
     call, but respecting censoring. Same parameterization as scipy's floc=0 fit
@@ -72,7 +174,13 @@ def per_hx_survival(durations, event_observed, pooled_shape, pooled_scale, min_n
             pass   # fall through to pooled fallback (e.g. all-censored HX, fit can't converge)
     if n >= 1:
         shape = pooled_shape
-        mean_dur = float(np.mean(durations))
+        # Censoring-aware mean (Kaplan-Meier RMST) instead of the plain arithmetic mean the
+        # original fallback used: a censored run's true failure time is >= its observed
+        # duration, so averaging raw durations understated MTBC for HX whose few runs were
+        # all cut short by a TAM. Falls back to the arithmetic mean only if RMST is
+        # unavailable (see restricted_mean_duration).
+        mean_dur = restricted_mean_duration(durations, event_observed)
+        mean_dur = float(mean_dur) if mean_dur else 0.0
         scale = mean_dur / gammafn(1 + 1 / shape) if mean_dur > 0 else pooled_scale
         mtbc = scale * gammafn(1 + 1 / shape)
         return shape, scale, mtbc, n, 'low'

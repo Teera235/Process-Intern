@@ -81,14 +81,27 @@ def main():
 
     eor_hx = eor.get('hx', {})
     as_of = eor.get('as_of') or pd.Timestamp.now().strftime('%Y-%m-%d')
-    hx_list = sorted(set(eor_hx) | set(rul) | set((prop.get('per_hx') or {})) | set(f6mo))
+    # Artifacts carry metadata keys alongside per-HX records (`_meta`, `approval_summary`,
+    # `_signal_convention`, ...). Only real asset keys may become forecast rows.
+    def _asset_keys(payload):
+        return {key for key, value in (payload or {}).items()
+                if isinstance(key, str) and not key.startswith('_')
+                and key not in ('approval_summary', 'assumption_flags', 'censoring_method',
+                                'hazard_status', 'hazard_reason',
+                                'usable_for_age_based_planning')
+                and isinstance(value, dict)}
+
+    hx_list = sorted(_asset_keys(eor_hx) | _asset_keys(rul)
+                     | _asset_keys(prop.get('per_hx') or {}) | _asset_keys(f6mo))
 
     out = {'as_of': as_of, 'hx': {}}
     for hx in hx_list:
         eh = eor_hx.get(hx, {})
         urel = eh.get('urel', {})
         duty = eh.get('duty', {})
-        rh = rul.get(hx, {})
+        # rul.json also carries non-HX metadata keys (e.g. `_signal_convention`,
+        # `_not_comparable_hx`); only per-HX dict entries are forecast records.
+        rh = rul.get(hx) if isinstance(rul.get(hx), dict) else {}
         ph = (prop.get('per_hx') or {}).get(hx, {})
         fc = f6mo.get(hx, {})
 
