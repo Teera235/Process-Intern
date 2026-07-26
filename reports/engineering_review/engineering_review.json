@@ -1,17 +1,20 @@
 {
   "schema_version": "1.0.0",
-  "generated_at": "2026-07-21T02:11:47.062288Z",
+  "generated_at": "2026-07-26T06:47:05.380890Z",
   "mode": "REVIEW",
   "approval_summary": {
     "mode": "REVIEW",
     "counts": {
       "APPROVED": 18,
       "ASSUMPTION": 0,
-      "CANDIDATE": 0,
+      "CANDIDATE": 2,
       "TARGET_NOT_IMPLEMENTED": 0
     },
-    "all_critical_approved": true,
-    "assumption_flags": [],
+    "all_critical_approved": false,
+    "assumption_flags": [
+      "METHOD-HYBRID-NETWORK-V1",
+      "METHOD-NETWORK-DIAGNOSTIC-V1"
+    ],
     "warning": "Engineering review output; candidate and assumed values are not plant-approved."
   },
   "topology_validation": {
@@ -755,6 +758,32 @@
           "approved_at": "2026-07-21",
           "review_due": "2027-07-21",
           "notes": "Approved inference method. E101G has no direct temperature or flow instrumentation and must always remain labelled INFERRED."
+        },
+        {
+          "id": "METHOD-NETWORK-DIAGNOSTIC-V1",
+          "category": "calculation_method",
+          "name": "Local condition versus single-HX network consequence diagnostic",
+          "value": "Q_norm P90 clean envelope vs latest-30 median; join to audited single-HX CIT recovery; CR = 1 - CIT-equivalent-duty/local-Q-loss",
+          "unit": "mixed engineering diagnostic",
+          "status": "CANDIDATE",
+          "source": "supplied CPHT end-to-end concept; src/network/attribution.py; pipeline/export_network_diagnostics.py",
+          "approver": null,
+          "approved_at": null,
+          "review_due": null,
+          "notes": "Diagnostic only. Pair/multi-HX interaction and thermal temperature propagation are not estimated. Must pass confirmed cleaning-event backtesting before approval."
+        },
+        {
+          "id": "METHOD-HYBRID-NETWORK-V1",
+          "category": "calculation_method",
+          "name": "Hybrid empirical clean-response and datasheet diagnostic network model",
+          "value": "Chronological clean-state model per HX; three CPHT-2 branches; flow-weighted mixing; E113A/E112C active terminal; clean-one and pairwise counterfactuals",
+          "unit": "degC and engineering diagnostics",
+          "status": "CANDIDATE",
+          "source": "src/network/hybrid.py; src/network/datasheet.py; pipeline/export_hybrid_network_model.py",
+          "approver": null,
+          "approved_at": null,
+          "review_due": null,
+          "notes": "Covers 16 network positions represented by 17 assets because E113A/E112C share one alternate terminal position. Scheduler replacement remains prohibited until all acceptance gates pass."
         }
       ]
     },
