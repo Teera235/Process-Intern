@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
 from src.calculations.heat_duty import calculate_cold_side_heat_duty, calculate_mass_flow
 from src.calculations.heat_transfer import calculate_lmtd, calculate_ua
 from src.domain.crude_properties import calculate_crude_cp, calculate_crude_density
+from src.features.crude_profile import load_and_align_crude_profile
 from src.validation.real_data import (
     candidate_stable_periods, classify_hx_records, load_dcs_matrix, load_pilot_config,
 )
@@ -36,16 +37,32 @@ def _result_fields(result, prefix):
             f"{prefix}_reason": quality.get("reason", " ".join(warnings))}
 
 
-def _load_crude_properties(config):
-    crude = pd.read_csv(config["dataset"]["crude_properties_path"])
-    crude["crude_date"] = pd.to_datetime(crude["Date"], errors="coerce").dt.date
-    return crude[["crude_date", "SG_15_6C"]].drop_duplicates("crude_date", keep="last")
+def crude_profile_path(config):
+    """Path of the authoritative observed crude profile used by this pilot."""
+    return Path(config["dataset"]["crude_properties_path"])
 
 
-def calculate_physics(states, hx, config, crude):
+def align_pilot_crude(timestamps, crude_path):
+    """Verify producer lineage, then apply the one shared backward-only policy.
+
+    Plant-local timestamps are used (tz dropped without conversion) so an assay
+    dated D applies to plant day D. Stale/unavailable rows keep NaN properties,
+    which the physics loop already reports as ``MISSING_CRUDE_PROPERTY`` instead
+    of substituting a value. The previous implementation read the CSV directly,
+    silently collapsed conflicting duplicate dates, and skipped both the producer
+    manifest/hash check and the shared maximum-assay-age policy.
+    """
+    local = pd.to_datetime(timestamps)
+    if getattr(local.dt, "tz", None) is not None:
+        local = local.dt.tz_localize(None)
+    return load_and_align_crude_profile(local, crude_path)
+
+
+def calculate_physics(states, hx, config, crude_path):
     work = states.copy()
-    work["crude_date"] = work.timestamp.dt.tz_localize(None).dt.date
-    work = work.merge(crude, on="crude_date", how="left")
+    alignment = align_pilot_crude(work.timestamp, crude_path)
+    work["SG_15_6C"] = alignment.frame["SG_15_6C"].to_numpy()
+    work["crude_alignment_status"] = alignment.frame["crude_alignment_status"].to_numpy()
     rows = []
     factor = float(config["rules"]["lmtd_correction_factor"])
     area = float(hx["area_m2"])
@@ -178,11 +195,11 @@ def create_plots(raw, metadata, states, physics, config, fig_dir):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("--config",default=str(ROOT/"config"/"mvp_real_data_pilot.json"));args=parser.parse_args()
-    config=load_pilot_config(args.config);raw,metadata=load_dcs_matrix(config);crude=_load_crude_properties(config)
+    config=load_pilot_config(args.config);raw,metadata=load_dcs_matrix(config);crude_path=crude_profile_path(config)
     states_parts=[];physics_parts=[]
     for hx_id,hx in config["heat_exchangers"].items():
         states=classify_hx_records(raw,hx_id,hx,config);states_parts.append(states)
-        if hx["status"] not in {"UNAVAILABLE","BLOCKED"}: physics_parts.append(calculate_physics(states,hx,config,crude))
+        if hx["status"] not in {"UNAVAILABLE","BLOCKED"}: physics_parts.append(calculate_physics(states,hx,config,crude_path))
     states=pd.concat(states_parts,ignore_index=True);physics=pd.concat(physics_parts,ignore_index=True)
     table_dir=ROOT/"reports"/"tables"/"mvp_real_data";fig_dir=ROOT/"reports"/"figures"/"mvp_real_data";table_dir.mkdir(parents=True,exist_ok=True)
     states.to_csv(table_dir/"record_quality_states.csv",index=False);physics.to_csv(table_dir/"hx_physics_validation.csv",index=False)

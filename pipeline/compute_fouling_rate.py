@@ -283,10 +283,13 @@ def _hot_cold_balance_diagnostic():
     _sys.path.append(str(REPO))
     from src.features import heat_duty as F
     from src.features import crude_properties as CProp
+    from src.features.crude_profile import load_and_align_crude_profile
     proc = pd.read_csv(DATA / 'Process_information_cleaned.csv', parse_dates=['Timestamp']).set_index('Timestamp')
-    crude = pd.read_csv(DATA / 'Crude_property_profiled.csv', parse_dates=['Date']).set_index('Date')
-    sg = (crude['SG_15_6C'].reindex(proc.index).ffill().bfill()
-          if 'SG_15_6C' in crude.columns else pd.Series(0.92, index=proc.index))
+    crude_alignment = load_and_align_crude_profile(
+        proc.index,
+        DATA / 'Crude_property_profiled.csv',
+    )
+    sg = crude_alignment.frame['SG_15_6C']
 
     rows = []
     for hx, cfg in F.HX_CONFIG.items():
@@ -311,6 +314,13 @@ def _hot_cold_balance_diagnostic():
               'Cp/rho approximated with the crude correlation -> plausibility check, not precise):')
         for hx, disc, n in sorted(rows, key=lambda r: -r[1]):
             print(f'    {hx}: median |Q_hot-Q_cold|/Q_cold = {disc}% (n={n})' + (' [!]' if disc > 30 else ''))
+    audit = crude_alignment.audit
+    lineage = audit.get('lineage', {})
+    print('  crude alignment: '
+          f"available={audit['available_count']}/{audit['target_count']}, "
+          f"stale={audit['stale_count']}, unavailable={audit['unavailable_count']}, "
+          f"policy={audit['policy_version']}, profile_sha256={lineage.get('profile_sha256')}")
+    return audit
 
 
 if __name__ == '__main__':

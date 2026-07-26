@@ -14,10 +14,13 @@ import pandas as pd
 from src.calculations.heat_duty import calculate_cold_side_heat_duty
 from pathlib import Path
 from . import crude_properties
+from .crude_profile import PROPERTY_COLUMNS, load_and_align_crude_profile
 
-DATA_FILE    = Path(os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data')) / 'Process_information_cleaned.csv'
-CRUDE_FILE   = Path(os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data')) / 'Crude_property_profiled.csv'
-FOULING_FILE = Path(os.environ.get('CPHT_DATA_DIR', r'C:\Desktop\Bangchak Internship 2026\Data')) / 'Feature_calculated.csv'
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(os.environ.get('CPHT_DATA_DIR', REPO_ROOT / 'Data')).expanduser().resolve()
+DATA_FILE    = DATA_DIR / 'Process_information_cleaned.csv'
+CRUDE_FILE   = DATA_DIR / 'Crude_property_profiled.csv'
+FOULING_FILE = DATA_DIR / 'Feature_calculated.csv'
 
 
 def _canonical_duty_or_nan(flow, density, cp, t_in, t_out):
@@ -34,12 +37,6 @@ INITIATION_DAYS = 15
 TARGET_TAG = '1TI116.pv'   # CIT -- Coil Inlet Temperature to furnace F101
 CHARGE_TAG = '1fi005.pv'   # total crude charge (m3/hr)
 O2_TAG     = '1AI001.pv'   # flue-gas O2 %
-
-SG_FALLBACK = 0.92  # used only if crude assay SG is unavailable for a given timestamp
-                    # (duty formula is otherwise `crude_properties.cp_rho_crude`, the same
-                    # temperature/SG-dependent correlation notebook 02 uses -- previously this
-                    # module used fixed CP_CRUDE=2.2 kJ/kg.K / RHO_CRUDE=850 kg/m3 constants,
-                    # a second, uncross-checked formula for the same physical quantity)
 
 # Kept for backward compatibility: 08_cleaning_priority_ranking.ipynb imports these directly
 # for a simple, single-charge-value kW->degC conversion (E113A/E112C direct CIT-gain override)
@@ -199,13 +196,17 @@ def correct_crude_outliers(df_raw, hx_config=HX_CONFIG, target_tag=TARGET_TAG):
 def compute_q_features(df, streams, charge_tag=CHARGE_TAG, sg=None):
     """dT_cold, cold-side duty (Q, kW), and charge-normalised Q_norm per HX.
 
-    Cp/density use `crude_properties.cp_rho_crude(t_avg, SG)` — the same temperature- and
-    SG-dependent correlation notebook 02 uses for the identical physical quantity — evaluated
-    at each HX's own (cold- or hot-side) average temperature. `sg` is the per-timestamp crude
-    SG_15_6C series (from the crude assay, ffilled); falls back to SG_FALLBACK where missing.
+    Cp/density use ``crude_properties.cp_rho_crude(t_avg, SG)`` with the
+    authoritative, backward-only aligned SG series. Missing, stale, or
+    unavailable assays remain NaN; this function never substitutes a synthetic
+    specific gravity.
     """
     charge = df[charge_tag].replace(0, np.nan)
-    sg_use = sg.reindex(df.index).fillna(SG_FALLBACK) if sg is not None else pd.Series(SG_FALLBACK, index=df.index)
+    sg_use = (
+        pd.to_numeric(sg.reindex(df.index), errors='coerce')
+        if sg is not None
+        else pd.Series(np.nan, index=df.index, dtype=float)
+    )
 
     dT_cold_df = pd.DataFrame(index=df.index)
     duty_df    = pd.DataFrame(index=df.index)
@@ -412,25 +413,22 @@ def build_cit_feature_matrix(data_file=DATA_FILE, hx_config=HX_CONFIG,
     instead of learning the clean relationship.
 
     Returns dict: X, y, df (outlier-corrected), streams, Q_norm_df, duty_df,
-    dT_cold_df, cit (== y, kept for readability in caller notebooks).
+    dT_cold_df, cit (== y), plus ``crude_alignment`` and
+    ``crude_alignment_audit`` for backward-only source-date/status and producer
+    hash lineage.
     """
     df_raw = pd.read_csv(data_file, index_col='Timestamp', parse_dates=True)
     df = correct_crude_outliers(df_raw, hx_config, target_tag)
 
-    # Crude assay merged as-of each process day (loaded here, ahead of Q, so duty computation
-    # can use the real per-day SG rather than a fixed default -- see compute_q_features). ffill
-    # ONLY (carry the last KNOWN assay forward) -- the previous `.ffill().bfill()` back-filled
-    # the lead-in rows before the first assay sample with a *future* assay value, i.e. used
-    # tomorrow's crude slate to describe today's crude: a (mild) look-ahead leak. Any leading
-    # rows with no prior assay are filled with the first available value but flagged in
-    # `crude_leadin_filled` so this last-resort fill is explicit, not silent.
-    crude = pd.read_csv(crude_file, parse_dates=['Date']).set_index('Date')
-    crude = crude.reindex(df.index).ffill()
-    leadin = crude.iloc[:, 0].isna()            # rows before first known assay
-    crude = crude.bfill()                       # fill only the flagged lead-in
+    # Verify the producer commit marker and use the one shared backward-only
+    # alignment policy. Stale/unavailable rows retain source/age/status audit
+    # fields, while all assay properties (including SG) remain NaN and are
+    # therefore excluded by the final complete-case gate.
+    crude_result = load_and_align_crude_profile(df.index, crude_file)
+    crude = crude_result.frame
 
     streams = {hx: parse_hx(cfg) for hx, cfg in hx_config.items()}
-    sg = crude['SG_15_6C'] if 'SG_15_6C' in crude.columns else None
+    sg = crude['SG_15_6C']
     dT_cold_df, duty_df, Q_norm_df = compute_q_features(df, streams, charge_tag, sg=sg)
 
     feat = pd.DataFrame(index=df.index)
@@ -452,9 +450,10 @@ def build_cit_feature_matrix(data_file=DATA_FILE, hx_config=HX_CONFIG,
     feat['month_sin']    = np.sin(2 * np.pi * df.index.month / 12)
     feat['month_cos']    = np.cos(2 * np.pi * df.index.month / 12)
 
-    # crude assay columns (loaded above, ahead of Q, so duty could use per-day SG)
-    feat['crude_leadin_filled'] = leadin.astype(int).values
-    for col in crude.columns:
+    # Only validated physical property columns enter the numeric model matrix.
+    # Source date, age, status, and producer hashes are returned separately as
+    # auditable lineage and are not silently encoded as model features.
+    for col in PROPERTY_COLUMNS:
         feat[f'crude_{col}'] = crude[col]
 
     if include_fouling_state:
@@ -485,4 +484,6 @@ def build_cit_feature_matrix(data_file=DATA_FILE, hx_config=HX_CONFIG,
     y = data['CIT']
 
     return dict(X=X, y=y, df=df, streams=streams,
-                Q_norm_df=Q_norm_df, duty_df=duty_df, dT_cold_df=dT_cold_df, cit=y)
+                Q_norm_df=Q_norm_df, duty_df=duty_df, dT_cold_df=dT_cold_df, cit=y,
+                crude_alignment=crude,
+                crude_alignment_audit=crude_result.audit)
