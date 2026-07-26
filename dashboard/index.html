@@ -36,6 +36,7 @@ body{background:radial-gradient(ellipse 900px 400px at 100% 0%,rgba(132,176,0,.0
 </head>
 <body>
 <div id="root"></div>
+<script src="./js/network-evidence.js"></script>
 <script type="text/babel" data-presets="react">
 const {useState,useEffect,useMemo,useCallback,useRef}=React;
 const {ResponsiveContainer,ComposedChart,Line,Area,XAxis,YAxis,CartesianGrid,Tooltip:RTooltip,BarChart,Bar,Cell,ReferenceLine,Legend}=Recharts;
@@ -66,6 +67,24 @@ async function fetchLastModified(n){
   try{const r=await fetch(`${DATA_DIR}/${n}?t=${Date.now()}`);if(!r.ok)return null;
     const lm=r.headers.get('Last-Modified');return lm?new Date(lm).getTime():null;}
   catch(e){return null;}
+}
+/* Snapshot readiness (ข้อ 3): backend/server.py verifies the published pointer, its run
+   manifest, every artifact SHA-256, the generation lineage, and that no pipeline step
+   failed. The dashboard renders analytical panels ONLY when that verification passes; an
+   unreachable/unsupported verification endpoint is itself a fail-closed condition (an
+   unverified snapshot must not be presented as reviewed data). The anonymized DEMO build
+   has no backend and carries no plant data, so it is exempt. */
+async function fetchSnapshotStatus(){
+  if(DEMO)return{ready:true,demo:true,errors:[]};
+  try{
+    const r=await fetch(`/api/snapshot-status?t=${Date.now()}`,{headers:{'Accept':'application/json'}});
+    if(!r.ok)return{ready:false,errors:[`snapshot verification unavailable: HTTP ${r.status}`]};
+    const j=await r.json();
+    if(!j||typeof j.ready!=='boolean')return{ready:false,errors:['snapshot verification returned an unexpected payload']};
+    return j;
+  }catch(e){
+    return{ready:false,errors:['snapshot verification unreachable — start backend/server.py (python backend/server.py)']};
+  }
 }
 
 /* default optimization params (user-adjustable, mirror cpht_features / brief).
@@ -100,8 +119,22 @@ const hotColor=s=>{for(const k in HOT_COLOR)if((s||'').includes(k))return HOT_CO
 function tempColor(t){if(t==null)return '#BBBCBC';const f=Math.max(0,Math.min(1,(t-40)/220));const a=[0,91,153],b=[228,87,46];const m=a.map((x,i)=>Math.round(x+(b[i]-x)*f));return `rgb(${m[0]},${m[1]},${m[2]})`;}
 
 /* ═════════ STATUS ═════════ */
-function statusOf(u){if(!u||u.priority_rank==null)return 'none';const a=u.recommended_action||'';if(a.startsWith('Clean now'))return 'critical';if(/^\d{4}-\d{2}-\d{2}$/.test(a))return 'scheduled';if(a.startsWith('Stable'))return 'stable';return 'ok';}
-const ST={critical:{c:BCP.orange,label:'Clean-Now',th:'ต้องล้างด่วน'},scheduled:{c:BCP.lime,label:'Scheduled',th:'มีกำหนดล้าง'},ok:{c:BCP.green,label:'Healthy',th:'ปกติ'},stable:{c:BCP.green,label:'Stable',th:'เสถียร'},none:{c:BCP.gray,label:'No Data',th:'ไม่มีข้อมูล'}};
+/* Screening status (ข้อ 4 / H11): notebook 14 now publishes `evidence_status` alongside the
+   action label, so confidence is read from a field instead of being inferred from prose.
+   A Q-drop that is inside the campaign's own scatter, or a campaign with too little history,
+   is NOT an action -- it is "หลักฐานไม่พอ/อยู่ในช่วง noise". 'Clean now' is still recognised so
+   older published snapshots keep rendering. */
+function statusOf(u){
+  if(!u||u.priority_rank==null)return 'none';
+  const a=u.recommended_action||'', ev=u.evidence_status||'';
+  if(ev==='INSUFFICIENT_EVIDENCE'||a.startsWith('Insufficient evidence'))return 'insufficient';
+  if(ev==='WITHIN_NOISE'||a.startsWith('Investigate - within noise'))return 'noise';
+  if(ev==='CANDIDATE_INVESTIGATE'||a.startsWith('Investigate now')||a.startsWith('Clean now'))return 'critical';
+  if(/^\d{4}-\d{2}-\d{2}$/.test(a))return 'scheduled';
+  if(a.startsWith('Stable'))return 'stable';
+  return 'ok';
+}
+const ST={critical:{c:BCP.orange,label:'Investigate (candidate)',th:'ควรตรวจสอบ (candidate)'},scheduled:{c:BCP.lime,label:'Scheduled',th:'มีกำหนดล้าง'},ok:{c:BCP.green,label:'Healthy',th:'ปกติ'},stable:{c:BCP.green,label:'Stable',th:'เสถียร'},noise:{c:BCP.dgray,label:'Within noise',th:'ยังอยู่ในช่วงความคลาดเคลื่อน'},insufficient:{c:BCP.gray,label:'Insufficient evidence',th:'หลักฐานไม่พอ'},none:{c:BCP.gray,label:'No Data',th:'ไม่มีข้อมูล'}};
 const effortTH={'ONLINE_CLEAN_DEMONSTRATED':'ล้างออนไลน์ได้','SWAP_CAPABLE':'สลับเชลล์ได้','ONLINE_FULL':'ล้างออนไลน์ได้ (เต็ม)','ONLINE_PARTIAL':'ล้างออนไลน์ได้ (บางส่วน)','TAM_ONLY':'รอ TAM'};
 /* ═════════ COPY (ข้อ 1: label ให้สื่อความไม่แน่นอนของการพยากรณ์ ไม่ overclaim ความแม่นยำ) ═════════ */
 const COPY={
@@ -137,7 +170,9 @@ function RateSourceGate({state,children}){
 const STREAM_C={'Residue':'#ff66c4','Gas Oil':'#ff751f','Kerosene':'#8c52ff'};
 const streamColor=s=>{for(const k in STREAM_C)if((s||'').includes(k))return STREAM_C[k];return '#0cc0df';};
 const crudeColor=t=>{if(t==null)return '#5b6472';const f=Math.max(0,Math.min(1,(t-40)/220));const a=[56,182,255],b=[255,102,196];const m=a.map((x,i)=>Math.round(x+(b[i]-x)*f));return `rgb(${m[0]},${m[1]},${m[2]})`;};
-const NODE_GRAD={critical:['#ffb14d','#ff4d6d'],scheduled:['#ffe066','#ff8a3c'],ok:['#66e0a3','#0097b2'],stable:['#66e0a3','#0097b2'],none:['#7a828c','#3a4150']};
+const NODE_GRAD={critical:['#ffb14d','#ff4d6d'],scheduled:['#ffe066','#ff8a3c'],ok:['#66e0a3','#0097b2'],stable:['#66e0a3','#0097b2'],
+  /* screening states that are explicitly NOT actions */
+  noise:['#b9bec6','#6b7280'],insufficient:['#9aa1ab','#4b5563'],none:['#7a828c','#3a4150']};
 const curve=(x1,y1,x2,y2)=>{const mx=(x1+x2)/2;return `M ${x1},${y1} C ${mx},${y1} ${mx},${y2} ${x2},${y2}`;};
 
 function PID({topo,units,selected,onSelect}){
@@ -158,11 +193,11 @@ function PID({topo,units,selected,onSelect}){
     <div className="px-5 pt-4 pb-2 flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 className="text-[15px] font-bold text-white">Process Flow Diagram · แผนผังโยงสาย Crude Preheat Train</h2>
-        <p className="text-[11px] text-white/45 mt-0.5">โหนดสี = สถานะล้าง · เส้นฟ้า→ชมพู = crude (เย็น→ร้อน) · เส้นสีอื่น = hot stream · คลิกโหนดเพื่อดูรายละเอียด · ค่า ณ {topo.last_timestamp?.slice(0,10)}</p>
+        <p className="text-[11px] text-white/45 mt-0.5">โหนดสี = สถานะล้าง · เส้นฟ้าถึงชมพู = crude (เย็นไปร้อน) · เส้นสีอื่น = hot stream · คลิกโหนดเพื่อดูรายละเอียด · ค่า ณ {topo.last_timestamp?.slice(0,10)}</p>
       </div>
       <div className="flex flex-col items-end gap-1.5">
         <div className="flex flex-wrap items-center gap-3 text-[10.5px] text-white/55">
-          {[['critical','Clean-Now'],['scheduled','Scheduled'],['ok','Healthy'],['none','No Data']].map(([s,l])=>
+          {[['critical','Investigate (candidate)'],['scheduled','Scheduled'],['ok','Healthy'],['noise','Within noise'],['insufficient','Insufficient evidence'],['none','No Data']].map(([s,l])=>
             <span key={s} className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full" style={{background:`linear-gradient(135deg,${NODE_GRAD[s][0]},${NODE_GRAD[s][1]})`}}/>{l}</span>)}
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[10px] text-white/40">
@@ -187,7 +222,7 @@ function PID({topo,units,selected,onSelect}){
       <text x="466" y="62" fontSize="11" fontWeight="600" fill="#ff8fd6" opacity=".85">CPHT-2 · เพิ่ม CIT ก่อนเข้าเตา</text>
 
       {/* crude header + inlet */}
-      <text x="30" y="330" fontSize="10.5" fontWeight="600" fill="#38b6ff">Crude In →</text>
+      <text x="30" y="330" fontSize="10.5" fontWeight="600" fill="#38b6ff">Crude In</text>
       <path d={curve(95,325,150,290)} fill="none" stroke={crudeColor(40)} strokeWidth="3.5" opacity=".7"/>
       <line x1="110" y1="80" x2="110" y2="290" stroke={crudeColor(60)} strokeWidth="3" opacity=".4"/>
       {['E101AB','E101CD','E101EF','E101G'].map(hx=><path key={hx} d={curve(110,POS[hx].y,POS[hx].x-24,POS[hx].y)} fill="none" stroke={crudeColor(nodes[hx]?.cold_in_val)} strokeWidth="3" opacity=".6"/>)}
@@ -325,7 +360,7 @@ function FurnaceSVG({F,passes,cit,params}){
     <text x="300" y="99" textAnchor="end" fontSize="8" fill="#c0392b" fontWeight="600">COT ออก {fmt(cot.value,0)}°</text>
     {/* burners + FG at bottom */}
     {[120,160,200].map(x=><path key={x} d={`M${x},262 l-6,14 l12,0 z`} fill="#ff751f" opacity=".85"/>)}
-    <text x="160" y="292" textAnchor="middle" fontSize="8" fill="#e6550d" fontWeight="600">🔥 Fuel Gas {fmt(fg.value,2)} t/h</text>
+    <text x="160" y="292" textAnchor="middle" fontSize="8" fill="#e6550d" fontWeight="600">Fuel Gas {fmt(fg.value,2)} t/h</text>
    </svg>);
 }
 
@@ -411,12 +446,12 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
         App() that computes `freshness`) */}
     {freshness?.stale&&(
       <div className="rounded-xl bg-[#D9A400]/[.08] border border-[#D9A400]/30 px-4 py-2.5 flex items-start gap-2.5">
-        <span className="text-[#D9A400] text-base">🕓</span>
+
         <div className="text-[11.5px] text-bcp-black/80">
           {freshness.topoStale&&<div>
             <b>ข้อมูลอาจไม่ตรงรอบกัน:</b> P&ID/เตา (pfd_topology.json) อัปเดตหลังจากอันดับความเสี่ยง/ความคุ้มค่า
             (hx_ranking.json/economics.json) — มักเกิดจากการกด "อัปเดตด่วน" (topology อย่างเดียว) โดยยังไม่รัน
-            pipeline เต็ม (notebooks 01→02→08→06→13) รอบใหม่ ตัวเลขที่แสดงร่วมกันด้านล่างอาจมาจากคนละรอบข้อมูล
+            pipeline เต็ม (notebooks 01, 02, 08, 06, 13) รอบใหม่ ตัวเลขที่แสดงร่วมกันด้านล่างอาจมาจากคนละรอบข้อมูล
           </div>}
           {freshness.rankVsEngStale&&<div className={freshness.topoStale?'mt-1':''}>
             <b>อันดับสองแหล่งไม่ตรงกัน:</b> hx_ranking.json กับ engineering_priority.json ควรมีค่า
@@ -430,10 +465,10 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
     {/* alert banner if CIT low */}
     {cit<citMin&&(
       <div className="rounded-xl bg-bcp-red/[.07] border border-bcp-red/25 px-4 py-3 flex items-start gap-3">
-        <span className="text-bcp-red text-lg">⚠</span>
+
         <div className="text-[12.5px] text-bcp-black/85">
           <b className="text-bcp-red">CIT ต่ำกว่าเกณฑ์:</b> ปัจจุบัน {fmt(cit,1)}°C (ขั้นต่ำ {citMin}, เป้า {citTarget}°C)
-          — ขาด {fmt(citDef,1)}°C → เตาเผา FG เพิ่ม ~<b>{fmt(dFG(citDef)/1000,3)} t/h</b> (~{fmt(dFG(citDef)/1000/fgFlow*100,1)}% ของ {fmt(fgFlow,2)})
+          — ขาด {fmt(citDef,1)}°C > เตาเผา FG เพิ่ม ~<b>{fmt(dFG(citDef)/1000,3)} t/h</b> (~{fmt(dFG(citDef)/1000/fgFlow*100,1)}% ของ {fmt(fgFlow,2)})
           <span className="block mt-0.5">ต้นทุนการเดินที่ CIT ต่ำ (สูตรโรงงาน): <b className="text-bcp-red">~{Math.round(citDef*params.STD_ENERGY*feedKBD*params.NG_PRICE).toLocaleString()} ฿/วัน</b> (≈{(citDef*params.STD_ENERGY*feedKBD*params.NG_PRICE*360/1e6).toFixed(1)} ล้านบาท/ปี ถ้าคงอยู่ทั้งปี)</span>
         </div>
       </div>)}
@@ -442,21 +477,21 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
       <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-4">
         <h2 className="text-[15px] font-bold text-bcp-black mb-1">เตา F101 · ภาพรวมสด</h2>
-        <p className="text-[11px] text-bcp-dgray mb-1">สี pass = อุณหภูมิผิว tube (เขียว→แดง = ร้อนขึ้น/เสี่ยง coking) · ค่าจริง ณ {topo.last_timestamp?.slice(0,10)}</p>
+        <p className="text-[11px] text-bcp-dgray mb-1">สี pass = อุณหภูมิผิว tube (อ่อนไปเข้ม = ร้อนขึ้น/เสี่ยง coking) · ค่าจริง ณ {topo.last_timestamp?.slice(0,10)}</p>
         <FurnaceSVG F={F} passes={passes} cit={cit} params={params}/>
       </div>
       <div className="rounded-2xl bg-gradient-to-br from-[#2a1a10] to-[#3a2415] text-white shadow-card p-5">
-        <h3 className="text-[14px] font-bold mb-1">Problem: fouling → เตาทำงานหนักขึ้น</h3>
+        <h3 className="text-[14px] font-bold mb-1">Problem: fouling ทำให้เตาทำงานหนักขึ้น</h3>
         <p className="text-[11px] text-white/45 mb-3">โซ่ผลกระทบเมื่อ preheat train สกปรก (ไฮไลต์ = กำลังเกิดตอนนี้)</p>
         {[['Preheat-train fouling','ตะกรันสะสมใน HX',true],
-          ['CIT ↓','CIT ตกจากเป้า '+fmt(citDef,1)+'°C',cit<citTarget],
-          ['Firing ↑','เผา FG เพิ่ม ~'+fmt(dFG(citDef)/1000,2)+' t/h',citDef>0.5],
-          ['Draft ↑ / O₂ ต้องจัดการ','flue gas มากขึ้น',bandStatus(F.find(x=>x.key==='O2'))!=='ok'],
-          ['Tube skin ร้อน → Coking / Hot spot','pass ร้อนสุด '+fmt(maxSkin,0)+'°C',maxSkin>380],
-          ['NOx ↑ · Flame length ↑','ความเสี่ยง combustion',false],
+          ['CIT ต่ำลง','CIT ตกจากเป้า '+fmt(citDef,1)+'°C',cit<citTarget],
+          ['Firing สูงขึ้น','เผา FG เพิ่ม ~'+fmt(dFG(citDef)/1000,2)+' t/h',citDef>0.5],
+          ['Draft สูงขึ้น / O₂ ต้องจัดการ','flue gas มากขึ้น',bandStatus(F.find(x=>x.key==='O2'))!=='ok'],
+          ['Tube skin ร้อน ทำให้ Coking / Hot spot','pass ร้อนสุด '+fmt(maxSkin,0)+'°C',maxSkin>380],
+          ['NOx และ Flame length สูงขึ้น','ความเสี่ยง combustion',false],
           ['Economic loss + อายุเตาสั้นลง','ต้นทุน + เสี่ยง forced outage',citDef>2]].map(([t,sub,hot],i)=>(
           <div key={i} className={`flex items-start gap-2 py-1.5 ${i<6?'border-b border-white/[.06]':''}`}>
-            <span className="mt-0.5 text-[13px]">{hot?'🔴':'⚪'}</span>
+            <span className="mt-0.5 text-[13px]">{hot?'ALARM':'OK'}</span>
             <div><div className={`text-[12px] font-semibold ${hot?'text-bcp-orange':'text-white/70'}`}>{t}</div>
               <div className="text-[10px] text-white/40">{sub}</div></div>
           </div>))}
@@ -467,8 +502,8 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
     <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-5">
       <h3 className="text-[14px] font-bold text-bcp-black mb-1">Constraint ทั้งหมด · ค่าที่ตั้งไว้ (สำหรับตั้ง Optimization)</h3>
       <p className="text-[11px] text-bcp-dgray mb-1">ค่าปัจจุบัน (สด) · setpoint/target ที่ตั้ง · limit ที่แก้ได้ในช่อง</p>
-      <p className="text-[10.5px] text-bcp-green bg-bcp-green/[.06] border border-bcp-green/20 rounded-lg px-3 py-1.5 mb-1">✓ <b>FG_FLOW limit ใช้จริงใน cleaning-plan optimizer</b> แล้ว (furnace_fg_deficit_ceiling_C) — แก้ค่าแล้วกด "คำนวณใหม่" ที่แท็บ "แผนล้าง HX" เพื่อรันจริง</p>
-      <p className="text-[10.5px] text-bcp-orange bg-bcp-orange/[.06] border border-bcp-orange/20 rounded-lg px-3 py-1.5 mb-3">⚠ อีก 12 ช่องที่เหลือ <b>อ้างอิงเท่านั้น</b> ยังไม่มี optimizer อ่านค่าไปใช้จริง — บันทึกไว้ในเบราว์เซอร์นี้เท่านั้น ไม่กระทบสถานะ 🔴🟡🟢 หรือคำแนะนำด้านล่าง</p>
+      <p className="text-[10.5px] text-bcp-green bg-bcp-green/[.06] border border-bcp-green/20 rounded-lg px-3 py-1.5 mb-1"><b>FG_FLOW limit ใช้จริงใน cleaning-plan optimizer</b> แล้ว (furnace_fg_deficit_ceiling_C) — แก้ค่าแล้วกด "คำนวณใหม่" ที่แท็บ "แผนล้าง HX" เพื่อรันจริง</p>
+      <p className="text-[10.5px] text-bcp-orange bg-bcp-orange/[.06] border border-bcp-orange/20 rounded-lg px-3 py-1.5 mb-3">อีก 12 ช่องที่เหลือ <b>อ้างอิงเท่านั้น</b> ยังไม่มี optimizer อ่านค่าไปใช้จริง — บันทึกไว้ในเบราว์เซอร์นี้เท่านั้น ไม่กระทบสถานะ ALARM/WATCH/OK หรือคำแนะนำด้านล่าง</p>
       {Object.entries(grouped).map(([grp,items])=>(
         <div key={grp} className="mb-3">
           <div className="text-[11px] font-bold text-bcp-turq uppercase tracking-wide mb-1">{grp}</div>
@@ -480,7 +515,7 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
                 <td className="py-1.5 text-right w-[13%]"><span className="font-bold tabular-nums" style={{color:s==='alarm'?BCP.red:s==='warn'?'#D9A400':BCP.black}}>{fmt(f.value,f.unit==='%'?2:1)}</span> <span className="text-[9px] text-bcp-dgray">{f.unit}</span></td>
                 <td className="py-1.5 text-right w-[11%] text-[11px] text-bcp-dgray">SP {fmt(f.target,1)}</td>
                 <td className="py-1.5 text-right w-[12%]">
-                  <span className="text-[10px] mr-1" title={f.key==='FG_FLOW'?'ใช้จริงใน optimizer':'อ้างอิงเท่านั้น'} style={{color:f.key==='FG_FLOW'?BCP.green:BCP.dgray}}>limit{f.key==='FG_FLOW'&&' ✓'}</span>
+                  <span className="text-[10px] mr-1" title={f.key==='FG_FLOW'?'ใช้จริงใน optimizer':'อ้างอิงเท่านั้น'} style={{color:f.key==='FG_FLOW'?BCP.green:BCP.dgray}}>limit{f.key==='FG_FLOW'&&' (ใช้จริง)'}</span>
                   {f.key==='FG_FLOW'?(
                     <input type="number" step="any" value={fgLimitOv??f.limit??''}
                       onChange={e=>setFgLimitOv(e.target.value===''?null:parseFloat(e.target.value))}
@@ -494,7 +529,7 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
               </tr>);})}
           </tbody></table>
         </div>))}
-      <p className="text-[10px] text-bcp-dgray mt-1">🔴 alarm · 🟡 เฝ้าระวัง · 🟢 ปกติ · SP = setpoint/target</p>
+      <p className="text-[10px] text-bcp-dgray mt-1">ALARM = เกินเกณฑ์ · WATCH = เฝ้าระวัง · OK = ปกติ · SP = setpoint/target</p>
     </div>
 
     {/* operator advisory (ข้อ 3) */}
@@ -505,16 +540,16 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
       </div>
       {allAdv.length>0?<div className="space-y-2">
         {allAdv.map(a=><div key={a.key} className={`flex items-start gap-2.5 rounded-lg px-3 py-2 border ${a.status==='alarm'?'bg-bcp-red/[.05] border-bcp-red/20':'bg-[#D9A400]/[.06] border-[#D9A400]/25'}`}>
-          <span className="mt-0.5">{a.status==='alarm'?'🔴':'🟡'}</span>
+          <span className="mt-0.5">{a.status==='alarm'?'ALARM':'WATCH'}</span>
           <div><div className="text-[12px] font-semibold text-bcp-black">{a.name} <span className="text-bcp-dgray font-normal">= {fmt(a.val,1)} {a.unit}</span></div>
             <div className="text-[11.5px] text-bcp-black/75">{a.msg}</div></div></div>)}
-      </div>:<div className="text-[12px] text-bcp-green bg-bcp-green/[.06] border border-bcp-green/15 rounded-lg px-3 py-2">🟢 ทุกค่าอยู่ในช่วงปกติ — ไม่มีคำแนะนำเร่งด่วน</div>}
+      </div>:<div className="text-[12px] text-bcp-green bg-bcp-green/[.06] border border-bcp-green/15 rounded-lg px-3 py-2">ทุกค่าอยู่ในช่วงปกติ — ไม่มีคำแนะนำเร่งด่วน</div>}
     </div>
 
     {/* 4-pass detail (conv/skin/coil + flow) */}
     <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-5">
       <h3 className="text-[14px] font-bold text-bcp-black mb-1">4 Passes · convection/skin/coil + flow</h3>
-      <p className="text-[11px] text-bcp-dgray mb-3">tube-skin temp คือค่าวิกฤต (โลหะร้อน→coking/creep เมื่อ &gt; {passes[0]?.skin_alarm||400}°C)</p>
+      <p className="text-[11px] text-bcp-dgray mb-3">tube-skin temp คือค่าวิกฤต (โลหะร้อน>coking/creep เมื่อ &gt; {passes[0]?.skin_alarm||400}°C)</p>
       <table className="w-full text-[12px]">
         <thead><tr className="text-left text-[10px] uppercase text-bcp-dgray border-b border-black/[.05]">
           <th className="py-2">Pass</th><th className="py-2 text-right">Convection out</th><th className="py-2 text-right">Tube skin</th><th className="py-2 text-right">Coil out</th><th className="py-2 text-right">Flow</th></tr></thead>
@@ -522,7 +557,7 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
           {passes.map(p=>{const hot=p.skin_val>=(p.skin_alarm||400)*0.98;return(
             <tr key={p.pass}><td className="py-2 font-semibold">Pass {p.pass}</td>
               <td className="py-2 text-right tabular-nums">{fmt(p.conv_val,1)}°</td>
-              <td className={`py-2 text-right tabular-nums font-bold ${hot?'text-bcp-red':''}`} style={{color:hot?undefined:skinColor(p.skin_val)}}>{fmt(p.skin_val,1)}°{hot?' ⚠':''}</td>
+              <td className={`py-2 text-right tabular-nums font-bold ${hot?'text-bcp-red':''}`} style={{color:hot?undefined:skinColor(p.skin_val)}}>{fmt(p.skin_val,1)}°{hot?' HOT':''}</td>
               <td className="py-2 text-right tabular-nums">{fmt(p.coil_val,1)}°</td>
               <td className="py-2 text-right tabular-nums text-bcp-dgray">{fmt(p.flow_val,1)}</td></tr>);})}
         </tbody></table>
@@ -534,8 +569,8 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
         <h3 className="text-[14px] font-bold text-bcp-black">What-if: ล้างเรียงลำดับ (ประมาณคร่าว ๆ ไม่ใช่แผนจริง)</h3>
         <span className="text-[10px] text-bcp-green bg-bcp-green/10 px-2 py-0.5 rounded-full">สูตรโรงงานจริง (Energy Saving Benefit) · ΔCIT จากค่าวัดจริงเมื่อมี</span>
       </div>
-      <p className="text-[11px] text-bcp-dgray mb-3">ล้าง HX ตามลำดับ priority → คืน CIT → Saving = ΔCIT × {params.STD_ENERGY} MMBTU/D/KBD/°C × {fmt(feedKBD,1)} KBD × NG × 360 × {params.CIT_DECAY} (decay) · ค่าล้างต่อ HX ยังเป็นค่าสมมติ</p>
-      <p className="text-[11px] text-bcp-orange bg-bcp-orange/[.06] border border-bcp-orange/20 rounded-lg px-3 py-1.5 mb-1.5">⚠ ตารางนี้ <b>ไม่คิดข้อจำกัดจริง</b> (กำลังคนล้าง/เดือน, ล้างได้เฉพาะที่มี bypass, ล้างได้ ≤ ครั้ง/ปี/HX) — เป็นเพียงประมาณการถ้าล้างได้ทุกตัวตามลำดับ ดูแผนที่ผ่านข้อจำกัดจริงและคำนวณต้นทุนละเอียดกว่าได้ในแท็บ "แผนล้าง HX"</p>
+      <p className="text-[11px] text-bcp-dgray mb-3">ล้าง HX ตามลำดับ priority > คืน CIT > Saving = ΔCIT × {params.STD_ENERGY} MMBTU/D/KBD/°C × {fmt(feedKBD,1)} KBD × NG × 360 × {params.CIT_DECAY} (decay) · ค่าล้างต่อ HX ยังเป็นค่าสมมติ</p>
+      <p className="text-[11px] text-bcp-orange bg-bcp-orange/[.06] border border-bcp-orange/20 rounded-lg px-3 py-1.5 mb-1.5">ตารางนี้ <b>ไม่คิดข้อจำกัดจริง</b> (กำลังคนล้าง/เดือน, ล้างได้เฉพาะที่มี bypass, ล้างได้ ≤ ครั้ง/ปี/HX) — เป็นเพียงประมาณการถ้าล้างได้ทุกตัวตามลำดับ ดูแผนที่ผ่านข้อจำกัดจริงและคำนวณต้นทุนละเอียดกว่าได้ในแท็บ "แผนล้าง HX"</p>
       <p className="text-[11px] text-bcp-dgray bg-black/[.02] border border-black/[.05] rounded-lg px-3 py-1.5 mb-3">ℹ ลำดับ "ล้างถึง" ในตารางนี้เรียงตาม priority_score ของ <code style={{fontFamily:'var(--mono,monospace)'}}>hx_ranking.json</code> (นี่คือ what-if คร่าว ๆ) — คนละอันจาก "อันดับความเสี่ยง" ที่ใช้ทั้งแท็บภาพรวมและแท็บแผนล้าง HX แล้ว (สองแท็บนั้นใช้ engineering_priority_score ของ notebook 08 ตัวเดียวกัน) — ดูคอลัมน์ท้ายตารางเทียบกัน</p>
       <div className="flex flex-wrap gap-3 mb-4">
         {econ.map(([k,label])=>(
@@ -564,13 +599,48 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
             <td className="py-2 text-right tabular-nums font-semibold">+{fmt(r.cumCIT,1)}°</td>
             <td className="py-2 text-right tabular-nums font-semibold text-bcp-green">{(r.cumYr/1e6).toFixed(1)}M</td>
             <td className="py-2 text-center tabular-nums text-bcp-dgray">
-              {riskRank??'—'}{gapBig&&<span className="ml-0.5 text-bcp-orange cursor-help" title={`what-if นี้เรียง #${i+1} (hx_ranking.json) vs อันดับความเสี่ยงจริง #${riskRank} (notebook 08 — ใช้ในแท็บภาพรวม/แผนล้าง)`}>⚠</span>}</td>
+              {riskRank??'—'}{gapBig&&<span className="ml-0.5 text-bcp-orange cursor-help" title={`what-if นี้เรียง #${i+1} (hx_ranking.json) vs อันดับความเสี่ยงจริง #${riskRank} (notebook 08 — ใช้ในแท็บภาพรวม/แผนล้าง)`}>!</span>}</td>
             </tr>);})}
         </tbody></table></div>
       {wf.length>0&&<div className="mt-3 rounded-lg bg-bcp-green/[.06] border border-bcp-green/15 px-3 py-2 text-[12px]">
-        ล้างครบทั้ง {wf.length} ตัว → คืน CIT รวม <b>+{fmt(wf[wf.length-1].cumCIT,1)}°C</b> ·
+        ล้างครบทั้ง {wf.length} ตัว > คืน CIT รวม <b>+{fmt(wf[wf.length-1].cumCIT,1)}°C</b> ·
         ประหยัด <b className="text-bcp-green">~{(wf[wf.length-1].cumYr/1e6).toFixed(1)} ล้านบาท/ปี</b> (≈{Math.round(wf[wf.length-1].cumBaht).toLocaleString()} ฿/วัน)
         · * = ΔCIT จากโมเดล (ยังไม่มีค่าวัดจริง อาจสูงกว่าจริง)
+        {economics?.totals?.saving_thb_yr_p10!=null&&<div className="mt-1 text-[11px] text-bcp-dgray">
+          ช่วงความไม่แน่นอน (P10–P90, bootstrap เหตุการณ์จริง + สมมติฐานราคา/ประสิทธิภาพ):
+          ΔCIT {fmt(economics.totals.cum_cit_C_p10,1)}–{fmt(economics.totals.cum_cit_C_p90,1)}°C ·
+          ประหยัด {(economics.totals.saving_thb_yr_p10/1e6).toFixed(1)}–{(economics.totals.saving_thb_yr_p90/1e6).toFixed(1)} ล้านบาท/ปี
+        </div>}
+      </div>}
+      {/* Defensible ceiling (audit 2026-07-26): tightest of additive sum, JOINT network
+          simulation, and physical CIT headroom. The additive figure above stays visible as the
+          optimistic bound so the gap between the two is explicit. */}
+      {economics?.totals?.defensible_cit_gain_C!=null&&<div className="mt-2 rounded-lg bg-black/[.04] border border-black/10 px-3 py-2 text-[12px] leading-relaxed">
+        <b>ค่าที่ป้องกันได้ (defensible):</b> ΔCIT ≤ {fmt(economics.totals.defensible_cit_gain_C,1)}°C ·
+        ประหยัด ≤ <b>{((economics.totals.defensible_saving_thb_yr||0)/1e6).toFixed(1)} ล้านบาท/ปี</b>
+        {' '}— เลือกค่าที่เข้มที่สุดจาก (ผลรวมต่อ HX, joint simulation ของเครือข่าย, headroom ทางกายภาพ)
+        {economics.totals.joint_simulation?.available&&<span>{' · '}joint k={economics.totals.joint_simulation.k}:
+          {' '}{fmt(economics.totals.joint_simulation.joint_cit_recovery_c,2)}°C เทียบผลบวก {fmt(economics.totals.joint_simulation.additive_sum_c,2)}°C
+          {economics.totals.joint_simulation.max_additive_overstatement_pct!=null&&<span> (ผลบวกเกินจริงสูงสุด {fmt(economics.totals.joint_simulation.max_additive_overstatement_pct,0)}%)</span>}
+          {economics.totals.joint_simulation.usable_as_ceiling===false&&<span className="text-bcp-orange"> · joint ยังใช้เป็นเพดานไม่ได้ (เส้นไม่ monotonic → INVESTIGATE)</span>}
+        </span>}
+      </div>}
+      {/* Physical-headroom + calibration honesty (audit 2026-07-26): the per-HX ΔCIT sum can
+          exceed the real gap between current CIT and target -- that is double-counted heat,
+          not an attainable saving. And a group whose audited events contradict the model
+          (measured/model ratio <= 0) has its economics BLOCKED upstream, not floor-clipped. */}
+      {economics?.totals?.headroom_exceeded&&<div className="mt-2 rounded-lg bg-bcp-orange/[.08] border border-bcp-orange/25 px-3 py-2 text-[12px]">
+        ⚠ ผลรวม ΔCIT (+{fmt(economics.totals.cum_cit_C,1)}°C) มากกว่าช่องว่างจริงถึงเป้า
+        (<b>{fmt(economics.totals.cit_headroom_C,1)}°C</b> จาก CIT {fmt(economics.totals.cit_now_C,1)}°C → เป้า {fmt(economics.totals.cit_target_C,1)}°C)
+        — ตัวเลขรวมด้านบนจึงนับความร้อนก้อนเดียวกันซ้ำ เพดานที่เป็นไปได้ทางกายภาพคือ
+        <b className="text-bcp-orange"> ~{economics.totals.headroom_capped_saving_thb_yr!=null?(economics.totals.headroom_capped_saving_thb_yr/1e6).toFixed(1):'—'} ล้านบาท/ปี</b>
+        {' '}และต้องให้ตัวจำลองปฏิสัมพันธ์ (แผนล้าง) ยืนยันก่อนใช้
+      </div>}
+      {economics?.cit_gain_model_calibration?.calibration_status==='BLOCKED_CONTRADICTED_BY_EVENTS'&&
+        <div className="mt-2 rounded-lg bg-bcp-red/[.06] border border-bcp-red/25 px-3 py-2 text-[12px]">
+        ⛔ Calibration ถูกบล็อกสำหรับกลุ่ม <b>{(economics.cit_gain_model_calibration.contradicted_groups||[]).join(', ')}</b>:
+        เหตุการณ์ล้างที่ตรวจสอบแล้วให้ ratio measured/model = {fmt(economics.cit_gain_model_calibration.group_ratio?.terminal,3)}
+        (ติดลบ = CIT ไม่ได้เพิ่มขึ้นหลังล้าง) จึงไม่ประกาศค่าประหยัดจากโมเดลให้ HX กลุ่มนี้ที่ยังไม่มีค่าวัดจริง
       </div>}
 
       {/* economics plot: ฿/วัน ต่อ HX (bar) + สะสม (line) (ข้อ 7) */}
@@ -588,7 +658,7 @@ function FurnacePanel({topo,params,setParams,ranking,economics,engPriorityByHX,f
 
       <Basis title="ที่มาสูตรความคุ้มค่า (สูตรโรงงานจริง + cross-check)">
         <div>• <b>สูตรหลัก (โรงงาน — Energy Saving Benefit):</b> Saving[฿/ปี] = ΔCIT × {params.STD_ENERGY} MMBTU/D/KBD/°C × Feed({fmt(feedKBD,1)} KBD = charge×24/158.987) × NG {params.NG_PRICE} ฿/MMBTU × 360 วัน × {params.CIT_DECAY} (CIT decay factor — gain เฉลี่ยครึ่งหนึ่งเพราะตกกลับตลอด run).</div>
-        <div>• ตรวจซ้ำกับสไลด์: ΔCIT=2°C, 80 KBD → 8,311,680 ฿/ปี ✓ (E113A วัดจริง 2.06°C → ~8.5M ฿/ปี สอดคล้อง).</div>
+        <div>• ตรวจซ้ำกับสไลด์: ΔCIT=2°C, 80 KBD > 8,311,680 ฿/ปี (E113A วัดจริง 2.06°C > ~8.5M ฿/ปี สอดคล้อง).</div>
         <div>• <b>ΔCIT ต่อ HX:</b> ใช้ค่า "วัดจริง" (median จุดกระโดดตอนล้าง จาก Cleaning Audit History) ก่อน; ถ้าไม่มีใช้ค่าโมเดล (*, ระวังสูงกว่าจริง ~3× เช่น E113A โมเดล 6.1° vs จริง 2°).</div>
         <div>• <b>Cross-check (สมดุลพลังงาน):</b> เชื้อเพลิง = charge·ρ·Cp·ΔCIT/(LHV·η) — ต่างจากสูตรโรงงาน ~10-15% (สอดคล้องกัน)<AssumedTag/>.</div>
         <div>• ค่าล้างต่อ HX เป็นค่าสมมติตาม tier (swap &lt; online &lt; TAM) — รอราคาจริงจากโรงงาน · ตรงกับ <code>economics.json</code>.</div>
@@ -636,7 +706,7 @@ function HXSchematic({hx,node}){
 }
 
 function DetailPanel({hx,unit,onSim,simActive,fc,node,plan}){
-  if(!hx)return <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-6 text-center text-bcp-dgray grid place-items-center h-full"><div><div className="text-3xl mb-2">👆</div>เลือก HX จากแผนผัง</div></div>;
+  if(!hx)return <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-6 text-center text-bcp-dgray grid place-items-center h-full"><div>เลือก HX จากแผนผัง</div></div>;
   const st=statusOf(unit),meta=ST[st],hasRank=unit&&unit.priority_rank!=null;
   // measured-first CIT gain (same number as the "แผนล้าง HX" tab, pipeline/export_economics.py::
   // measured_cit_gain) takes priority over notebook 08's early-stage Q_shortfall x CIT_sensitivity
@@ -675,19 +745,19 @@ function DetailPanel({hx,unit,onSim,simActive,fc,node,plan}){
         <SubBar label="Consequence (ผลกระทบ)" v={unit.consequence_score}/>
       </div>
       <div className="flex flex-wrap gap-1.5 pt-1">
-        {unit.safety_flag&&<span className="bg-red-50 text-red-600 text-[10px] font-semibold px-2 py-0.5 rounded-full">⚠ Safety</span>}
-        {unit.worsening&&<span className="bg-bcp-orange/10 text-bcp-orange text-[10px] font-semibold px-2 py-0.5 rounded-full">↗ แย่ลง</span>}
-        {unit.at_risk_within_6mo&&<span className="bg-bcp-blue/10 text-bcp-blue text-[10px] font-semibold px-2 py-0.5 rounded-full">⏱ เสี่ยง 6ด.</span>}
+        {unit.safety_flag&&<span className="bg-red-50 text-red-600 text-[10px] font-semibold px-2 py-0.5 rounded-full">SAFETY</span>}
+        {unit.worsening&&<span className="bg-bcp-orange/10 text-bcp-orange text-[10px] font-semibold px-2 py-0.5 rounded-full">แย่ลง</span>}
+        {unit.at_risk_within_6mo&&<span className="bg-bcp-blue/10 text-bcp-blue text-[10px] font-semibold px-2 py-0.5 rounded-full">เสี่ยง 6 เดือน</span>}
       </div>
-      {fc&&<button onClick={onSim} className={`w-full mt-1 text-[12px] font-semibold py-2.5 rounded-xl transition-all ${simActive?'bg-bcp-green text-white':'bg-bcp-green/10 text-bcp-green hover:bg-bcp-green hover:text-white'}`}>{simActive?'● กำลังจำลองการล้าง':'🧪 จำลองการล้าง (Sandbox)'}</button>}
-    </div>):(<div className="text-[13px] text-bcp-dgray py-8 text-center"><div className="text-3xl mb-2">📭</div>ไม่มีข้อมูล ranking สำหรับ {hx}</div>)}
+      {fc&&<button onClick={onSim} className={`w-full mt-1 text-[12px] font-semibold py-2.5 rounded-xl transition-all ${simActive?'bg-bcp-green text-white':'bg-bcp-green/10 text-bcp-green hover:bg-bcp-green hover:text-white'}`}>{simActive?'กำลังจำลองการล้าง':'จำลองการล้าง (Sandbox)'}</button>}
+    </div>):(<div className="text-[13px] text-bcp-dgray py-8 text-center">ไม่มีข้อมูล ranking สำหรับ {hx}</div>)}
    </div>);
 }
 function Metric({label,v,u='',warn,good}){return <div className="flex items-center justify-between"><span className="text-[12px] text-bcp-dgray">{label}</span><span className={`text-[14px] font-bold ${warn?'text-bcp-orange':good?'text-bcp-green':'text-bcp-black'}`}>{v}<span className="text-[10px] font-normal text-bcp-dgray ml-0.5">{u}</span></span></div>;}
 function SubBar({label,v}){const p=Math.max(0,Math.min(1,v||0))*100;return <div className="mb-1.5"><div className="flex justify-between text-[10.5px] text-bcp-dgray"><span>{label}</span><span className="font-semibold text-bcp-black">{fmt(v,2)}</span></div><div className="h-1.5 rounded bg-black/[.06] mt-0.5"><div className="h-full rounded bg-bcp-turq" style={{width:`${p}%`}}/></div></div>;}
 
 function ForecastChart({hx,fc,simActive,unit}){
-  if(!fc)return <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-6 text-center text-bcp-dgray grid place-items-center h-full"><div><div className="text-3xl mb-2">📊</div>เลือก HX เพื่อดูพยากรณ์ตะกรัน</div></div>;
+  if(!fc)return <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-6 text-center text-bcp-dgray grid place-items-center h-full"><div>เลือก HX เพื่อดูพยากรณ์ตะกรัน</div></div>;
   const data=useMemo(()=>fc.dates.map((d,i)=>({date:d,dev:+fc.projected_deviation[i].toFixed(3),
     lo:fc.projected_lower?+fc.projected_lower[i].toFixed(3):undefined,
     hi:fc.projected_upper?+fc.projected_upper[i].toFixed(3):undefined,
@@ -721,7 +791,7 @@ function ForecastChart({hx,fc,simActive,unit}){
     <div className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-bcp-dgray">
       <span>เกณฑ์: <b className="text-bcp-black">{fmt(fc.threshold,2)}</b></span>
       <span>ปัจจุบัน: <b className="text-bcp-black">{fmt(fc.current_deviation,2)}</b></span>
-      {breach&&<span className="text-bcp-orange font-semibold" title={COPY.forecast_date}>⚠ {COPY.forecast_date_th} ~{thaiDate(breach.date)}</span>}
+      {breach&&<span className="text-bcp-orange font-semibold" title={COPY.forecast_date}>{COPY.forecast_date_th} ~{thaiDate(breach.date)}</span>}
       {unit&&unit.days_to_threshold_6mo!=null&&<span>ถึงจุดใน ~<b className="text-bcp-black">{Math.round(unit.days_to_threshold_6mo)}</b> วัน</span>}
     </div>
    </div>);
@@ -802,7 +872,7 @@ function CitLimitWhatIf({tamA,topo,params,econ}){
       <div className="rounded-xl px-4 py-3 border bg-black/[.02] border-black/[.06]">
         <div className="text-[10px] uppercase font-semibold text-bcp-dgray">เลื่อนล้างออกไป 30 วัน (เมื่อถึง limit)</div>
         <div className="text-[14px] font-bold text-bcp-orange mt-1">เสียเพิ่ม ~{cost30.toLocaleString()} ฿</div>
-        <div className="text-[10.5px] text-bcp-dgray">เทียบค่าล้าง ~0.15–0.4M ฿/ครั้ง (baseline สมมติ) → ใช้ตัดสิน "ล้างเลย vs รอ"</div>
+        <div className="text-[10.5px] text-bcp-dgray">เทียบค่าล้าง ~0.15–0.4M ฿/ครั้ง (baseline สมมติ) > ใช้ตัดสิน "ล้างเลย vs รอ"</div>
       </div>
     </div>
     <Basis title="ที่มาการคิด CIT limit what-if">
@@ -841,7 +911,7 @@ function SlideChart({tamA}){
         <th className="py-1.5 text-right">decay °C/เดือน</th><th className="py-1.5 text-right">คืน CIT ที่ล้างถัดไป</th></tr></thead>
       <tbody className="divide-y divide-black/[.03]">
         {cycles.map((c,i)=>(<tr key={i}>
-          <td className="py-1.5">{thaiDate(c.start)} → {thaiDate(c.end)}</td>
+          <td className="py-1.5">{thaiDate(c.start)} > {thaiDate(c.end)}</td>
           <td className="py-1.5 text-right tabular-nums">{c.days}</td>
           <td className="py-1.5 text-right tabular-nums font-semibold">{fmt(c.SOR,1)}</td>
           <td className="py-1.5 text-right tabular-nums font-semibold">{fmt(c.EOR,1)}</td>
@@ -850,7 +920,7 @@ function SlideChart({tamA}){
       </tbody></table></div>
     <Basis title="ที่มา SOR/EOR (สอดคล้องสไลด์ Energy Saving Benefit)">
       <div>• แบ่งรอบตามเหตุการณ์ล้าง/สลับ E113A (HX สุดท้ายก่อนเตา — cold_out ของมันคือ CIT) · SOR/EOR = median CIT 14 วันแรก/ท้ายของรอบ · decay = slope เชิงเส้นตลอดรอบ.</div>
-      <div>• สไลด์โรงงาน: EOR 252 → SOR 254 (คืน ~2°C), decay 0.33-0.5°C/เดือน — ตารางนี้คือค่าที่วัดได้จริงทุกรอบ 2021-2026 ไว้เทียบ.</div>
+      <div>• สไลด์โรงงาน: EOR 252 > SOR 254 (คืน ~2°C), decay 0.33-0.5°C/เดือน — ตารางนี้คือค่าที่วัดได้จริงทุกรอบ 2021-2026 ไว้เทียบ.</div>
     </Basis>
    </div>);
 }
@@ -907,7 +977,7 @@ function Step1TargetCit({sim,onSimUpdated}){
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       onSimUpdated(j.simulation);
       setState({busy:false,err:false,
-        msg:'✓ จำลองแล้ว'+(j.simulation.constraint_satisfied===false?' — ⚠ เป้านี้รักษาไม่ได้เต็มที่ตลอดรอบ TAM ที่เลือกด้วยข้อจำกัดปัจจุบัน (ดูกราฟ/คำเตือนด้านล่าง)':'')});
+        msg:'จำลองแล้ว'+(j.simulation.constraint_satisfied===false?' — เป้านี้รักษาไม่ได้เต็มที่ตลอดรอบ TAM ที่เลือกด้วยข้อจำกัดปัจจุบัน (ดูกราฟ/คำเตือนด้านล่าง)':'')});
     }catch(e){
       setState({busy:false,err:true,msg:'ไม่สำเร็จ: '+e.message+' — ต้องเปิด backend: python backend/server.py'});
     }
@@ -929,14 +999,14 @@ function Step1TargetCit({sim,onSimUpdated}){
       <button onClick={doCompute} disabled={state.busy}
         className="text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-bcp-turq text-white hover:bg-bcp-turq/90 disabled:opacity-50 flex items-center gap-1.5">
         {state.busy&&<span className="h-3 w-3 rounded-full border-2 border-white/40 border-t-white animate-spin"/>}
-        {state.busy?'กำลังจำลอง… (รัน optimizer เต็มรูปแบบ อาจใช้เวลาถึง ~2 นาที โดยเฉพาะเป้าที่ตึงหรือรอบ TAM 4 ปี)':'▶ จำลอง'}</button>
+        {state.busy?'กำลังจำลอง… (รัน optimizer เต็มรูปแบบ อาจใช้เวลาถึง ~2 นาที โดยเฉพาะเป้าที่ตึงหรือรอบ TAM 4 ปี)':'จำลอง'}</button>
     </div>
     {state.msg&&<div className={`mb-2 text-[11px] px-3 py-1.5 rounded-lg ${state.err?'bg-bcp-red/10 text-bcp-red':'bg-bcp-green/10 text-bcp-green'}`}>{state.msg}</div>}
     <CitSawtoothChart sim={sim}/>
     {sim&&<Basis title="ที่มากราฟจำลอง CIT">
       <div>• จำลองจาก <code>pipeline/cleaning_scheduler_network.compute_schedule()</code> ตัวเดียวกับที่คำนวณแผนล้างจริง (ไม่ใช่โมเดลแยก) — เป้า CIT ถูกแปลงเป็นเพดาน deficit (CIT ปัจจุบัน − เป้า) ที่ optimizer ต้องรักษาไว้ตลอดรอบ TAM ที่เลือก (ไม่ใช่แค่วันสุดท้าย) แล้วส่งเข้า optimizer ตรงๆ ดังนั้นกราฟนี้คือแผนที่จะถูกใช้จริงถ้าเลือกเป้าและความยาวรอบนี้ — ใช้กลไกเดียวกับปุ่ม "เทียบ TAM 3 ปี vs 4 ปี" ในขั้นที่ 3/4.</div>
       <div>• เส้นต่อ HX คำนวณจากวันที่ล้างจริงที่ optimizer เลือก + อัตรา fouling ที่วัดได้ (r_C_per_day) ผ่านสูตรเดียวกับที่ optimizer ใช้ภายใน ไม่ใช่การประมาณซ้ำ.</div>
-      {sim.constraint_satisfied===false&&<div className="text-bcp-red">⚠ เป้านี้เกินขีดความสามารถของแผน (ทีมล้าง/ความถี่ที่จำกัดไว้) — CIT ต่ำสุดจริงจะแตะ ~{fmt(sim.current_cit_C-sim.max_realized_deficit_C,1)}°C</div>}
+      {sim.constraint_satisfied===false&&<div className="text-bcp-red">เป้านี้เกินขีดความสามารถของแผน (ทีมล้าง/ความถี่ที่จำกัดไว้) — CIT ต่ำสุดจริงจะแตะ ~{fmt(sim.current_cit_C-sim.max_realized_deficit_C,1)}°C</div>}
     </Basis>}
   </div>);
 }
@@ -1042,7 +1112,7 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
       const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
       onPlanUpdated&&onPlanUpdated(j.plan);
-      setRecompute({busy:false,err:false,msg:'✓ '+(j.message||'คำนวณใหม่สำเร็จ')});
+      setRecompute({busy:false,err:false,msg:''+(j.message||'คำนวณใหม่สำเร็จ')});
     }catch(e){
       setRecompute({busy:false,err:true,msg:'ไม่สำเร็จ: '+e.message+' — ต้องเปิด backend: python backend/server.py'});
     }
@@ -1058,7 +1128,7 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
       const r=await fetch('/api/recompute-tam-comparison',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
       const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
-      setTamCmp({busy:false,err:false,msg:'✓ เทียบเสร็จแล้ว',data:j.comparison});
+      setTamCmp({busy:false,err:false,msg:'เทียบเสร็จแล้ว',data:j.comparison});
     }catch(e){
       setTamCmp(s=>({...s,busy:false,err:true,msg:'ไม่สำเร็จ: '+e.message+' — ต้องเปิด backend: python backend/server.py'}));
     }
@@ -1088,7 +1158,7 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
         <button onClick={doRecompute} disabled={recompute.busy}
           className="text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-bcp-turq text-white hover:bg-bcp-turq/90 disabled:opacity-50 flex items-center gap-1.5">
           {recompute.busy&&<span className="h-3 w-3 rounded-full border-2 border-white/40 border-t-white animate-spin"/>}
-          {recompute.busy?'กำลังคำนวณ… (~10-30 วิ)':'🔄 คำนวณใหม่ด้วยค่าล้างนี้'}
+          {recompute.busy?'กำลังคำนวณ… (~10-30 วิ)':'คำนวณใหม่ด้วยค่าล้างนี้'}
         </button>
         <span className="text-[10px] text-bcp-turq bg-bcp-turq/10 px-2 py-0.5 rounded-full">แผนเดียว · รวมความคุ้มค่า + ประสิทธิภาพ + ความเป็นไปได้ + ความวิกฤต</span>
       </div>
@@ -1096,19 +1166,19 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
     {recompute.msg&&<div className={`mb-2 text-[11px] px-3 py-1.5 rounded-lg ${recompute.err?'bg-bcp-red/10 text-bcp-red':'bg-bcp-green/10 text-bcp-green'}`}>{recompute.msg}</div>}
     {plan.constraint_satisfied===false&&
       <div className="mb-2 text-[11px] px-3 py-1.5 rounded-lg bg-bcp-red/10 text-bcp-red">
-        ⚠️ แผนนี้ CIT จะต่ำกว่าเป้าสูงสุด {fmt(plan.max_realized_deficit_C,1)}°C (เป้าที่ตั้งไว้ {fmt(plan.max_cit_deficit_C_applied,1)}°C) —
+        แผนนี้ CIT จะต่ำกว่าเป้าสูงสุด {fmt(plan.max_realized_deficit_C,1)}°C (เป้าที่ตั้งไว้ {fmt(plan.max_cit_deficit_C_applied,1)}°C) —
         ทีมล้าง/ความถี่ที่จำกัดไว้ ({c.crew_per_month}/เดือน, ≤{c.max_freq_per_year}/ปี/HX) ไม่พอจะรักษาระดับนี้ได้จริงด้วยอัตรา fouling ปัจจุบัน
         ต้องเพิ่มกำลังคนล้าง หรือผ่อนเป้า CIT ลง</div>}
     {plan.constraint_satisfied===true&&plan.max_cit_deficit_C_applied!=null&&
       <div className="mb-2 text-[11px] px-3 py-1.5 rounded-lg bg-bcp-green/10 text-bcp-green">
-        ✅ แผนนี้รักษา CIT ไม่ต่ำกว่าเป้าตลอดช่วงที่วางแผน (deficit สูงสุดจริง {fmt(plan.max_realized_deficit_C,1)}°C ≤ เป้า {fmt(plan.max_cit_deficit_C_applied,1)}°C)</div>}
+        แผนนี้รักษา CIT ไม่ต่ำกว่าเป้าตลอดช่วงที่วางแผน (deficit สูงสุดจริง {fmt(plan.max_realized_deficit_C,1)}°C ≤ เป้า {fmt(plan.max_cit_deficit_C_applied,1)}°C)</div>}
     {plan.binding_constraint==='furnace_fg'&&
       <div className="mb-2 text-[11px] px-3 py-1.5 rounded-lg bg-bcp-orange/10 text-bcp-orange">
-        🔥 ตอนนี้ตัวที่จำกัดแผนคือ <b>limit เชื้อเพลิงเตา (FG_FLOW ≤ {fmt(plan.furnace_fg_info?.fg_limit_tph,1)} t/h)</b> ไม่ใช่เป้า CIT
+        ตอนนี้ตัวที่จำกัดแผนคือ <b>limit เชื้อเพลิงเตา (FG_FLOW ≤ {fmt(plan.furnace_fg_info?.fg_limit_tph,1)} t/h)</b> ไม่ใช่เป้า CIT
         — เทียบเท่า CIT deficit ต้องไม่เกิน {fmt(plan.furnace_fg_ceiling_C,1)}°C (เข้มกว่าเป้า CIT ที่ตั้งไว้ {fmt(plan.max_cit_deficit_C_applied,1)}°C)
         · เกี่ยวข้องตรงกับคำถาม "ยืด TAM เป็น 4 ปีได้ไหม": ถ้าปล่อย deficit นานเกินไป เตาจะเผาเชื้อเพลิงชน limit เอง ก่อนถึง TAM</div>}
     {plan.tube_skin_risk_advisory&&
-      <div className="mb-2 text-[11px] px-3 py-1.5 rounded-lg bg-bcp-red/10 text-bcp-red">⚠ {plan.tube_skin_risk_note}</div>}
+      <div className="mb-2 text-[11px] px-3 py-1.5 rounded-lg bg-bcp-red/10 text-bcp-red">{plan.tube_skin_risk_note}</div>}
 
     {step===3&&<>
     {/* TAM 3-vs-4-year scenario comparison -- answers "extend TAM to 4yr, still feasible?" */}
@@ -1118,7 +1188,7 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
         <button onClick={doTamCompare} disabled={tamCmp.busy}
           className="text-[10.5px] font-semibold px-2.5 py-1 rounded-lg bg-bcp-black/80 text-white hover:bg-bcp-black disabled:opacity-50 flex items-center gap-1.5">
           {tamCmp.busy&&<span className="h-2.5 w-2.5 rounded-full border-2 border-white/40 border-t-white animate-spin"/>}
-          {tamCmp.busy?'กำลังเทียบ… (รัน optimizer เต็มรูปแบบ 2 รอบ อาจใช้เวลาหลายนาที)':'⚖ เทียบ TAM 3 ปี vs 4 ปี'}
+          {tamCmp.busy?'กำลังเทียบ… (รัน optimizer เต็มรูปแบบ 2 รอบ อาจใช้เวลาหลายนาที)':'เทียบ TAM 3 ปี vs 4 ปี'}
         </button>
       </div>
       <p className="text-[10.5px] text-bcp-dgray mb-2">รัน moving-window optimizer ตัวเดียวกับแผนหลัก 2 รอบ (TAM รอบถัดไป +3 ปี vs +4 ปี) ไม่สร้างโมเดล tube-skin-vs-TAM ใหม่ (ไม่มีข้อมูลรองรับ) — เทียบเฉพาะสิ่งที่ optimizer เช็คได้จริง: CIT floor / limit เชื้อเพลิงเตา ยังพอไหวไหม, ต้องล้างกี่ครั้ง, ต้นทุนรวมต่างกันแค่ไหน</p>
@@ -1133,9 +1203,9 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
             <div className="space-y-1 text-[11.5px]">
               <div className="flex justify-between"><span className="text-bcp-dgray">ต้นทุนรวม (พลังงาน+ค่าล้าง)</span><span className="font-semibold tabular-nums">{(s.total_cost_thb/1e6).toFixed(1)}M ฿</span></div>
               <div className="flex justify-between"><span className="text-bcp-dgray">ล้าง online รวม</span><span className="font-semibold tabular-nums">{s.n_cleans_to_tam} ครั้ง</span></div>
-              <div className="flex justify-between"><span className="text-bcp-dgray">ตัวจำกัด</span><span className="font-semibold">{s.binding_constraint==='furnace_fg'?'🔥 limit เตา':s.binding_constraint==='cit_floor'?'CIT floor':'—'}</span></div>
-              <div className="flex justify-between"><span className="text-bcp-dgray">ผ่านข้อจำกัดไหม</span><span className={`font-semibold ${s.constraint_satisfied?'text-bcp-green':'text-bcp-red'}`}>{s.constraint_satisfied?'✓ ผ่าน':'✗ ไม่ผ่าน'}</span></div>
-              {s.tube_skin_risk_advisory&&<div className="text-[10px] text-bcp-red">⚠ ใกล้ limit เตา (ดู advisory)</div>}
+              <div className="flex justify-between"><span className="text-bcp-dgray">ตัวจำกัด</span><span className="font-semibold">{s.binding_constraint==='furnace_fg'?'limit เตา':s.binding_constraint==='cit_floor'?'CIT floor':'—'}</span></div>
+              <div className="flex justify-between"><span className="text-bcp-dgray">ผ่านข้อจำกัดไหม</span><span className={`font-semibold ${s.constraint_satisfied?'text-bcp-green':'text-bcp-red'}`}>{s.constraint_satisfied?'ผ่าน':'ไม่ผ่าน'}</span></div>
+              {s.tube_skin_risk_advisory&&<div className="text-[10px] text-bcp-red">ใกล้ limit เตา (ดู advisory)</div>}
             </div>
           </div>
         ))}
@@ -1198,12 +1268,12 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
           return (<React.Fragment key={p.HX}>
           <tr>
           <td className="py-2 text-bcp-dgray">{p.priority_rank}</td>
-          <td className="py-2 font-bold text-bcp-black">{p.HX}{p.safety&&<span className="ml-1 text-[9px] text-bcp-red">⚠</span>}{p.online_mode==='ONLINE_PARTIAL'&&<span className="ml-1 text-[9px] font-semibold text-bcp-orange bg-bcp-orange/10 px-1 py-0.5 rounded-full">บางส่วน {Math.round(p.duty_fraction*100)}%</span>}</td>
+          <td className="py-2 font-bold text-bcp-black">{p.HX}{p.safety&&<span className="ml-1 text-[9px] text-bcp-red">!</span>}{p.online_mode==='ONLINE_PARTIAL'&&<span className="ml-1 text-[9px] font-semibold text-bcp-orange bg-bcp-orange/10 px-1 py-0.5 rounded-full">บางส่วน {Math.round(p.duty_fraction*100)}%</span>}</td>
           <td className="py-2 text-right">
             {!isFormula&&<input type="number" step="10000" value={liveCost(p)} onChange={e=>setCost(p.HX,e.target.value===''?null:+e.target.value)} className="w-20 text-right tabular-nums border border-black/10 rounded px-1 py-0.5 text-[11px] focus:outline-none focus:border-bcp-turq"/>}
             {isFormula&&<span className="tabular-nums text-[11px] font-semibold text-bcp-turq">{liveCost(p).toLocaleString()}</span>}
             <button onClick={()=>toggleFormula(p.HX)} title="ใส่สมการต้นทุนแยกตามวิธีล้าง (ให้ optimizer เลือกวิธีที่ถูกที่สุด)"
-              className={`ml-1 text-[9px] underline ${formulaHX===p.HX||isFormula?'text-bcp-turq font-semibold':'text-bcp-dgray'}`}>🧮</button>
+              className={`ml-1 text-[9px] underline ${formulaHX===p.HX||isFormula?'text-bcp-turq font-semibold':'text-bcp-dgray'}`}>สูตร</button>
             {ov&&<button onClick={()=>{setCost(p.HX,null);if(formulaHX===p.HX)setFormulaHX(null);}} className="ml-1 text-[9px] text-bcp-dgray underline">รีเซ็ต</button>}
             {meta&&<div className="text-[9px] text-bcp-turq mt-0.5">เลือก: {meta.chosen}</div>}
           </td>
@@ -1212,13 +1282,13 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
           <td className="py-2 text-right tabular-nums text-bcp-green font-semibold">{p.net_saving_thb_yr!=null?(p.net_saving_thb_yr/1e6).toFixed(1)+'M':'—'}</td>
           <td className="py-2 text-right text-[11px]">
             <div className="tabular-nums" title="ประมาณจาก economics.json — ค่าเดียวต่อรอบล้าง ไม่ใช่ต่อครั้งสะสม">{citGain>0?'+'+citGain.toFixed(1)+'°C':'—'}
-              {p.cit_gain_source==='measured'?<span className="text-bcp-green" title={p.cit_gain_min_C!=null?`วัดจริง n=${p.cit_gain_n_events} ครั้ง ช่วง +${fmt(p.cit_gain_min_C,1)}..+${fmt(p.cit_gain_max_C,1)}°C`:''}> ✓{p.cit_gain_n_events}</span>
+              {p.cit_gain_source==='measured'?<span className="text-bcp-green" title={p.cit_gain_min_C!=null?`วัดจริง n=${p.cit_gain_n_events} ครั้ง ช่วง +${fmt(p.cit_gain_min_C,1)}..+${fmt(p.cit_gain_max_C,1)}°C`:''}> n={p.cit_gain_n_events}</span>
                 :<span className="text-bcp-orange" title="ไม่มีข้อมูลวัดจริง — ประมาณการจากโมเดล"> (ประมาณ)</span>}</div>
             {p.fuel_value_per_clean_thb!=null&&
               <div className="text-[9px] text-bcp-dgray tabular-nums">มูลค่าเชื้อเพลิง {(p.fuel_value_per_clean_thb/1000).toFixed(0)}k฿/ครั้ง</div>}
             {liveWorthIt(p)!=null?
               <span className={`inline-block mt-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${liveWorthIt(p)?'bg-bcp-green/10 text-bcp-green':'bg-bcp-red/10 text-bcp-red'}`}>
-                {liveWorthIt(p)?'✓ คุ้ม':'✗ ไม่คุ้มที่ราคานี้'}</span>
+                {liveWorthIt(p)?'คุ้ม':'ไม่คุ้มที่ราคานี้'}</span>
               :<span className="inline-block mt-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-black/[.05] text-bcp-dgray" title="ยังไม่มีข้อมูล ΔCIT/ต้นทุนพอจะประเมิน — ต่างจาก 'ไม่คุ้ม' ซึ่งประเมินแล้วจริง">ยังไม่มีข้อมูลประเมิน</span>}
           </td>
           <td className="py-2 text-right tabular-nums text-[11px]">{livePayback(p)!=null?'~'+livePayback(p)+'d':'—'}</td>
@@ -1245,7 +1315,7 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
                         <input type="number" step="1000" value={m.downtime_cost_per_day} onChange={e=>setMethodField(p.HX,idx,'downtime_cost_per_day',e.target.value)} className="border border-black/10 rounded px-1 py-0.5 text-right tabular-nums text-bcp-black"/></label>
                     </div>
                     <div className={`text-[10px] mt-1.5 font-semibold ${isWinner?'text-bcp-turq':'text-bcp-dgray'}`}>
-                      รวม = base + (variable+downtime)×ระยะเวลา = <b>{mcost.toLocaleString()} ฿</b>{isWinner&&' ✓ ถูกที่สุด'}
+                      รวม = base + (variable+downtime)×ระยะเวลา = <b>{mcost.toLocaleString()} ฿</b>{isWinner&&' — ถูกที่สุด'}
                     </div>
                   </div>);
                 })}
@@ -1266,12 +1336,12 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
           <td className="py-2 text-[10.5px] text-bcp-dgray">{p.reason}</td></tr>);})}
       </tbody></table></div>
     <Basis title="ที่มาแผน (ตรวจได้ใน notebook 16)">
-      <div>• แผนมาจาก <code>notebooks/16_cleaning_plan_optimization.ipynb</code> → <code>cleaning_plan.json</code>: constrained network optimizer (Dekebo, Oh &amp; Lee 2023) + จัดลำดับ net-saving × ความเสี่ยง (W_safety={plan.weights?.W_SAFETY}, W_pos={plan.weights?.W_POSITION}, W_worse={plan.weights?.W_WORSENING}).</div>
+      <div>• แผนมาจาก <code>notebooks/16_cleaning_plan_optimization.ipynb</code> > <code>cleaning_plan.json</code>: constrained network optimizer (Dekebo, Oh &amp; Lee 2023) + จัดลำดับ net-saving × ความเสี่ยง (W_safety={plan.weights?.W_SAFETY}, W_pos={plan.weights?.W_POSITION}, W_worse={plan.weights?.W_WORSENING}).</div>
       <div>• ลำดับ (#) ในตารางนี้เป็น <b>อันดับความคุ้มค่า×ข้อจำกัด</b> (cost/constraint optimizer) — คนละอันดับกับ "อันดับ 1" ในแท็บภาพรวม ซึ่งเป็นอันดับความเสี่ยง (Prob×Consequence/Effort จาก notebook 08) ทั้งสองมีจุดประสงค์ต่างกันโดยตั้งใจ จึงอาจไม่ตรงกัน.</div>
       <div>• จำนวนครั้งล้าง (n_cleans_to_tam) มาจาก network optimizer ที่แก้ตารางล้าง <b>ทั้งเครือข่ายพร้อมกัน</b> ตาม fouling rate × ต้นทุนต่อ HX เพื่อลดต้นทุนรวมทั้งหมด — ไม่ได้อ่านลำดับ # ด้านบนเลย ดังนั้น HX ที่อันดับต่ำกว่าอาจได้จำนวนครั้งล้างมากกว่า HX อันดับสูงกว่าได้ (ถ้า fouling rate ของมันเร็วกว่าจนคุ้มต้นทุนล้างถี่กว่า) — เป็นพฤติกรรมที่ถูกต้องของการ optimize ต้นทุนรวม ไม่ใช่ข้อผิดพลาด.</div>
       <div>• T* อ้างอิงต่อ HX = √(2C/(k·r)) · k={Number(plan.k_baht_per_C_day).toLocaleString()} ฿/วัน/°C ที่ feed {fmt(plan.feed_kbd,1)} KBD.</div>
-      <div>• แก้ค่าล้างต่อ HX แล้วกด "คำนวณใหม่" → backend รัน notebook 16 จริงด้วยค่าที่แก้ (ไม่ใช่แค่ประมาณในเบราว์เซอร์) ได้ตาราง/ลำดับ/worth_it ที่ถูกต้องตามค่าใหม่ 100%. ค่าล้าง/ทีมล้าง/TAM เป็นค่าสมมติรอวิศวกร.</div>
-      <div>• กด 🧮 ข้างค่าล้างเพื่อใส่ <b>สมการต้นทุนแยกตามวิธีล้าง</b> (base_cost + (variable_cost+downtime_cost)×ระยะเวลา) แทนตัวเลขเดียว —
+      <div>• แก้ค่าล้างต่อ HX แล้วกด "คำนวณใหม่" > backend รัน notebook 16 จริงด้วยค่าที่แก้ (ไม่ใช่แค่ประมาณในเบราว์เซอร์) ได้ตาราง/ลำดับ/worth_it ที่ถูกต้องตามค่าใหม่ 100%. ค่าล้าง/ทีมล้าง/TAM เป็นค่าสมมติรอวิศวกร.</div>
+      <div>• กด "สูตร" ข้างค่าล้างเพื่อใส่ <b>สมการต้นทุนแยกตามวิธีล้าง</b> (base_cost + (variable_cost+downtime_cost)×ระยะเวลา) แทนตัวเลขเดียว —
         optimizer จะเลือกวิธีที่ถูกที่สุดให้อัตโนมัติต่อ HX (ดู <code>export_economics.resolve_cost_override</code>).</div>
     </Basis>
     <div className="rounded-xl border border-black/[.06] bg-bcp-green/[.04] px-4 py-3 mt-3 flex items-center justify-between flex-wrap gap-2">
@@ -1285,9 +1355,9 @@ function CleaningPlanPanel({plan,onPlanUpdated,fgLimitOv,citSim,onCitSimUpdated,
    </div>}
     <div className="flex justify-between">
       <button disabled={step===1} onClick={()=>setStep(s=>Math.max(1,s-1))}
-        className="text-[11px] font-semibold px-3 py-1.5 rounded-lg border border-black/10 text-bcp-black disabled:opacity-30 hover:bg-black/[.03]">← ก่อนหน้า</button>
+        className="text-[11px] font-semibold px-3 py-1.5 rounded-lg border border-black/10 text-bcp-black disabled:opacity-30 hover:bg-black/[.03]">ก่อนหน้า</button>
       <button disabled={step===4} onClick={()=>setStep(s=>Math.min(4,s+1))}
-        className="text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-bcp-black text-white disabled:opacity-30 hover:bg-bcp-black/90">ถัดไป →</button>
+        className="text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-bcp-black text-white disabled:opacity-30 hover:bg-bcp-black/90">ถัดไป</button>
     </div>
    </div>);
 }
@@ -1318,7 +1388,7 @@ function LogisticsTable({logi}){
           <td className="px-3 py-2 text-bcp-dgray">{r.hot_stream}</td>
           <td className="px-3 py-2"><span className="text-white text-[9px] font-semibold px-2 py-0.5 rounded-full" style={{background:methodC(r.effort_tier)}}>{r.cleaning_method}</span>
             {r.effort_tier==='ONLINE_PARTIAL'&&<span className="block text-[9.5px] text-bcp-orange mt-0.5">ล้างได้ {Math.round((r.duty_fraction||0)*100)}% ของตัว (บาง shell รอ TAM)</span>}</td>
-          <td className="px-3 py-2 text-center">{r.online_capable?<span className="text-bcp-green">✓</span>:<span className="text-bcp-dgray">✗</span>}</td>
+          <td className="px-3 py-2 text-center">{r.online_capable?<span className="text-bcp-green">ได้</span>:<span className="text-bcp-dgray">ไม่ได้</span>}</td>
           <td className="px-3 py-2 text-bcp-dgray">{r.spare_shell||'—'}</td>
           <td className="px-3 py-2 text-[11px]">
             <span className={r.bypass===true?'text-bcp-green font-semibold':r.bypass===false?'text-bcp-dgray':'text-bcp-orange'}>
@@ -1340,7 +1410,7 @@ function ModelPanel({models,ranking}){
     <div className="rounded-2xl bg-bcp-black/[.03] border border-bcp-black/10 p-5">
       <h2 className="text-[15px] font-bold text-bcp-black mb-1">ความน่าเชื่อถือของโมเดล CIT (รายงานตรงไปตรงมา)</h2>
       <p className="text-[12px] text-bcp-black/70 leading-relaxed">{models?.headline}</p>
-      <div className="mt-3 text-[11px] text-bcp-dgray">Validation: <b className="text-bcp-black">{models?.validation}</b> · ข้อมูล {models?.n_rows} แถว ({models?.date_range?.join(' → ')})</div>
+      <div className="mt-3 text-[11px] text-bcp-dgray">Validation: <b className="text-bcp-black">{models?.validation}</b> · ข้อมูล {models?.n_rows} แถว ({models?.date_range?.join(' > ')})</div>
     </div>
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
       {/* baseline card */}
@@ -1370,8 +1440,8 @@ function ModelPanel({models,ranking}){
               <td className="py-2 text-right">{m.beats_persistence===false?<span className="text-bcp-red font-semibold">ไม่</span>:m.beats_persistence==null?'—':<span className="text-bcp-green">ใช่</span>}</td></tr>))}
           </tbody>
         </table>
-        <p className="text-[10.5px] text-bcp-dgray mt-3">💡 tree models มี single-split R²≈0.82 ที่ดูดี แต่ <b>แพ้ persistence ทุก fold</b> จึงเก็บไว้ใช้ SHAP attribution เท่านั้น ไม่ใช่ตัวพยากรณ์</p>
-        {list.some(m=>m.role==='ablation')&&<p className="text-[10.5px] text-bcp-blue bg-bcp-blue/[.06] rounded-lg px-3 py-2 mt-2">🔬 <b>ทดสอบแล้ว:</b> ลอง<b>ตัด CIT_lag1 ออก</b> (feature ทำนายจาก HX/crude อย่างเดียว) → CV R² แย่ลงอีก ({fmt(list.find(m=>m.role==='ablation')?.R2,2)} vs {fmt(list.find(m=>m.model==='XGBoost')?.R2,2)} ตอนมี lag) แปลว่า CIT_lag1 <b>ไม่ใช่จุดที่ต้องลบออก</b> — มันคือเหตุผลเดียวที่ทำให้โมเดลยังพอเดาได้ใกล้เคียง เพราะ HX feature ล้วน ๆ อธิบายระดับ CIT ไม่ได้เลย</p>}
+        <p className="text-[10.5px] text-bcp-dgray mt-3">tree models มี single-split R²≈0.82 ที่ดูดี แต่ <b>แพ้ persistence ทุก fold</b> จึงเก็บไว้ใช้ SHAP attribution เท่านั้น ไม่ใช่ตัวพยากรณ์</p>
+        {list.some(m=>m.role==='ablation')&&<p className="text-[10.5px] text-bcp-blue bg-bcp-blue/[.06] rounded-lg px-3 py-2 mt-2"><b>ทดสอบแล้ว:</b> ลอง<b>ตัด CIT_lag1 ออก</b> (feature ทำนายจาก HX/crude อย่างเดียว) > CV R² แย่ลงอีก ({fmt(list.find(m=>m.role==='ablation')?.R2,2)} vs {fmt(list.find(m=>m.model==='XGBoost')?.R2,2)} ตอนมี lag) แปลว่า CIT_lag1 <b>ไม่ใช่จุดที่ต้องลบออก</b> — มันคือเหตุผลเดียวที่ทำให้โมเดลยังพอเดาได้ใกล้เคียง เพราะ HX feature ล้วน ๆ อธิบายระดับ CIT ไม่ได้เลย</p>}
       </div>
     </div>
     {/* SHAP */}
@@ -1419,7 +1489,7 @@ function OptimizePanel({params,setParams,onRerun,onRunFull,status}){
       <h3 className="text-[14px] font-bold text-bcp-black mb-1">อัปเดตข้อมูล / วิเคราะห์ใหม่</h3>
       {DEMO ? (
         <div className="text-[12px] text-bcp-dgray py-6 text-center">
-          <div className="text-3xl mb-2">🔒</div>
+
           โหมด <b>DEMO (ข้อมูลจำลอง)</b> ปิดการอัปโหลด/วิเคราะห์ใหม่ไว้<br/>
           ใช้งานเต็มรูปแบบได้เมื่อรันบนเครื่อง/Docker ที่มี backend + ข้อมูลจริง
         </div>
@@ -1427,16 +1497,16 @@ function OptimizePanel({params,setParams,onRerun,onRunFull,status}){
       <p className="text-[11px] text-bcp-dgray mb-4">อัปโหลดไฟล์ process data ใหม่ (.xlsx/.csv) แล้วรัน pipeline สร้างผลวิเคราะห์ใหม่ (ต้องเปิด backend)</p>
       <label className="block border-2 border-dashed border-black/15 rounded-xl p-6 text-center cursor-pointer hover:border-bcp-green/50 transition-colors">
         <input type="file" accept=".xlsx,.csv" className="hidden" onChange={e=>setFile(e.target.files[0])}/>
-        <div className="text-3xl mb-2">📄</div>
+
         <div className="text-[12.5px] text-bcp-black/70">{file?<b>{file.name}</b>:'ลากไฟล์มาวาง หรือคลิกเพื่อเลือก'}</div>
       </label>
       <div className="grid grid-cols-1 gap-2 mt-4">
         <button onClick={()=>onRerun(file,local)} disabled={status?.busy}
           className="w-full bg-bcp-green text-white text-[13px] font-semibold py-2.5 rounded-xl hover:bg-bcp-green/90 disabled:opacity-50">
-          {status?.busy?'⏳ กำลังอัปเดต…':'⚡ อัปเดตเร็ว (P&ID + Furnace เท่านั้น)'}</button>
+          {status?.busy?'กำลังอัปเดต…':'อัปเดตเร็ว (P&ID + Furnace เท่านั้น)'}</button>
         <button onClick={()=>onRunFull(file)} disabled={status?.busy}
           className="w-full bg-bcp-black text-white text-[13px] font-semibold py-2.5 rounded-xl hover:bg-bcp-black/90 disabled:opacity-50">
-          {status?.busy?'⏳ …':'▶ วิเคราะห์เต็มรูปแบบ (รัน pipeline ทุก notebook · หลายนาที)'}</button>
+          {status?.busy?'…':'วิเคราะห์เต็มรูปแบบ (รัน pipeline ทุก notebook · หลายนาที)'}</button>
       </div>
       {status?.msg&&<div className={`mt-3 text-[12px] rounded-lg px-3 py-2 ${status.err?'bg-bcp-red/10 text-bcp-red':'bg-bcp-green/10 text-bcp-green'}`}>{status.msg}</div>}
       <p className="text-[10.5px] text-bcp-dgray mt-3"><b>อัปเดตเร็ว</b>: ไฟล์ cleaned (Timestamp + tag ตาม cpht_config) รีเฟรช P&ID/Furnace ทันที · <b>เต็มรูปแบบ</b>: อัปโหลด raw Excel (หรือเว้นว่างเพื่อใช้ข้อมูลปัจจุบัน) รัน pipeline ใหม่ทั้งหมด แล้วรีเฟรชหน้าเมื่อเสร็จ · ต้องเปิด backend: <code>python backend/server.py</code></p>
@@ -1472,7 +1542,7 @@ function Basis({title='ที่มาการคำนวณ (Basis)',children
   const [open,setOpen]=useState(false);
   return(<div className="mt-2 rounded-lg border border-black/[.06] bg-black/[.015]">
     <button onClick={()=>setOpen(o=>!o)} className="w-full flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-bcp-dgray hover:text-bcp-black">
-      <span className="text-bcp-turq">ⓘ</span>{title}<span className="ml-auto text-[10px]">{open?'▲':'▼'}</span></button>
+      {title}<span className="ml-auto text-[10px]">{open?'-':'+'}</span></button>
     {open&&<div className="px-3 pb-2.5 text-[11px] leading-relaxed text-bcp-black/70 space-y-1">{children}</div>}
   </div>);
 }
@@ -1516,7 +1586,7 @@ function SeriesPicker({rows,events,defaultKeys=['U','Q']}){
    </div>);
 }
 
-/* End-of-Run duty/fouling forecast with U_relative ↔ duty(Q) toggle (ข้อ 1) */
+/* End-of-Run duty/fouling forecast with U_relative / duty(Q) toggle (ข้อ 1) */
 function EndOfRunChart({hx,eor,series}){
   const [mode,setMode]=useState('urel');
   if(!eor||!eor.hx||!eor.hx[hx]) return(
@@ -1555,7 +1625,7 @@ function EndOfRunChart({hx,eor,series}){
         <Line type="monotone" dataKey="prj" name="พยากรณ์" stroke={BCP.black} strokeWidth={1.8} strokeDasharray="5 5" dot={false} connectNulls/>
       </ComposedChart></ResponsiveContainer></div>
     <div className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-[11.5px]">
-      {past?<span className="text-bcp-red font-semibold">⚠ เลยเกณฑ์ล้างแล้ว — ควรวางแผนล้าง</span>
+      {past?<span className="text-bcp-red font-semibold">เลยเกณฑ์ล้างแล้ว — ควรวางแผนล้าง</span>
         :days!=null?<span className="text-bcp-black">เหลือถึงเกณฑ์ ({COPY.rul}): <RateSourceGate state={h.urel.rate_source}><b className="text-bcp-orange">~{Math.round(days)} วัน</b>{pdate&&<span className="text-bcp-dgray" title={COPY.forecast_date}> ({COPY.forecast_date_th} {thaiDate(pdate)})</span>}</RateSourceGate>
           {isU&&blk.curve_projection&&<span className="text-bcp-dgray text-[10px]"> · ตามเส้นโค้ง asymptotic</span>}</span>
         :<span className="text-bcp-green">แนวโน้มยังไม่ถึงเกณฑ์ (ไม่แย่ลง)</span>}
@@ -1565,7 +1635,7 @@ function EndOfRunChart({hx,eor,series}){
     <Basis title="ที่มา End-of-Run + เกณฑ์ล้าง">
       <div>• <b>Fouling view (trigger):</b> U_relative = U/U_clean (1.0 = สะอาด, ไม่ขึ้นกับ throughput). เกณฑ์ล้าง = 1 − {fmt((eor.trigger_drop_frac||0)*100,1)}% = <b>{fmt(eor.trigger_urel,3)}</b> (notebook 09 / METHODOLOGY §4).</div>
       <div>• <b>Duty view (consequence):</b> Q duty จริง [kW] เทียบ Q สภาพสะอาด (โมเดล); เกณฑ์ = clean_Q − threshold_shortfall (จาก 3b).</div>
-      <div>• เวลาที่เหลือ (Fouling view) = ถ้ารอบปัจจุบัน fit ได้เป็นเส้นโค้ง asymptotic (Kern-Seaton) และมีข้อมูลพอเชื่อถือ tau ได้ → extrapolate ตามเส้นโค้งจริงถึงเกณฑ์ (ไม่ใช่เส้นตรงจาก tail slope ซึ่งจะประเมิน "วันที่ต้องล้าง" เร็วเกินไปสำหรับรอบที่กำลังชะลอตัว); ถ้าไม่เข้าเงื่อนไข fallback เป็น extrapolate เชิงเส้น. เวลาที่เหลือ (Duty view) = extrapolate เชิงเส้นเสมอ (วิธีเดียวกับ Time_To_Clean_Prediction). Q↔CIT ใช้ sensitivity จาก 2c → คืน CIT {c.cit_sensitivity_degC_per_Qnorm!=null?`(${fmt(c.cit_sensitivity_degC_per_Qnorm,2)} °C ต่อ Q_norm)`:''}.</div>
+      <div>• เวลาที่เหลือ (Fouling view) = ถ้ารอบปัจจุบัน fit ได้เป็นเส้นโค้ง asymptotic (Kern-Seaton) และมีข้อมูลพอเชื่อถือ tau ได้ > extrapolate ตามเส้นโค้งจริงถึงเกณฑ์ (ไม่ใช่เส้นตรงจาก tail slope ซึ่งจะประเมิน "วันที่ต้องล้าง" เร็วเกินไปสำหรับรอบที่กำลังชะลอตัว); ถ้าไม่เข้าเงื่อนไข fallback เป็น extrapolate เชิงเส้น. เวลาที่เหลือ (Duty view) = extrapolate เชิงเส้นเสมอ (วิธีเดียวกับ Time_To_Clean_Prediction). Q / CIT ใช้ sensitivity จาก 2c > คืน CIT {c.cit_sensitivity_degC_per_Qnorm!=null?`(${fmt(c.cit_sensitivity_degC_per_Qnorm,2)} °C ต่อ Q_norm)`:''}.</div>
     </Basis>
    </div>);
 }
@@ -1598,7 +1668,7 @@ function CleaningSim({hx,eor,params}){
       <h3 className="text-[14px] font-bold text-bcp-black">จำลองการล้าง (Simulation) · <span className="text-bcp-green">{hx}</span></h3>
       <span className="text-[10px] text-bcp-orange bg-bcp-orange/10 px-2 py-0.5 rounded-full">฿ เป็นค่าสมมติ</span>
     </div>
-    <p className="text-[11px] text-bcp-dgray mb-2">เลื่อนเพื่อเลือกวันล้างในอนาคต → ดูว่า CIT-loss กลับมาที่ 0 แล้วสะสมใหม่ และประหยัดเงินได้เท่าไรเทียบกับปล่อยไว้จนถึง TAM</p>
+    <p className="text-[11px] text-bcp-dgray mb-2">เลื่อนเพื่อเลือกวันล้างในอนาคต > ดูว่า CIT-loss กลับมาที่ 0 แล้วสะสมใหม่ และประหยัดเงินได้เท่าไรเทียบกับปล่อยไว้จนถึง TAM</p>
     <div className="flex items-center gap-3 mb-2">
       <span className="text-[11px] text-bcp-dgray whitespace-nowrap">ล้างในอีก</span>
       <input type="range" min="0" max={maxH} value={cleanIn} onChange={e=>setCleanIn(+e.target.value)} className="flex-1 accent-bcp-green"/>
@@ -1616,12 +1686,12 @@ function CleaningSim({hx,eor,params}){
         <Legend verticalAlign="top" height={20} iconType="plainline" wrapperStyle={{fontSize:11}}/>
       </ComposedChart></ResponsiveContainer></div>
     <div className="mt-2 rounded-lg bg-bcp-green/[.06] border border-bcp-green/15 px-3 py-2 text-[12px]">
-      ล้างในอีก <b>{T} วัน</b> → ประหยัดพลังงานเตาสะสมถึง TAM ~<b className="text-bcp-green">{Math.round(saved).toLocaleString()} ฿</b>
+      ล้างในอีก <b>{T} วัน</b> > ประหยัดพลังงานเตาสะสมถึง TAM ~<b className="text-bcp-green">{Math.round(saved).toLocaleString()} ฿</b>
       {k>0?<span className="text-bcp-dgray"> · CIT-loss โตขึ้น ~{fmt(k*30,2)}°C/เดือน</span>:<span className="text-bcp-dgray"> · แนวโน้มคงที่</span>}
     </div>
     <Basis title="ที่มาการจำลอง + สูตร ฿">
       <div>• CIT-loss(t) = L₀ + k·t (เชิงเส้น) · L₀ = คืน CIT ได้ตอนนี้ = {fmt(L0,2)}°C · k จาก (loss@เกณฑ์ − loss ตอนนี้)/วันถึงเกณฑ์.</div>
-      <div>• ล้าง ณ วัน T → reset CIT-loss ≈ 0 แล้วโตใหม่ที่อัตราเดิม · พื้นที่ต่างระหว่างสองเส้น = พลังงานที่ประหยัด.</div>
+      <div>• ล้าง ณ วัน T > reset CIT-loss ≈ 0 แล้วโตใหม่ที่อัตราเดิม · พื้นที่ต่างระหว่างสองเส้น = พลังงานที่ประหยัด.</div>
       <div>• ฿/วัน ต่อ °C = STD_ENERGY({params.STD_ENERGY}) × Feed[KBD] × NG({params.NG_PRICE}) = <b>{Math.round(bahtPerCday).toLocaleString()} ฿/วัน/°C</b> (สูตรโรงงาน — sim คิด decay จากเส้นจริง จึงไม่คูณ 0.5 ซ้ำ).</div>
     </Basis>
    </div>);
@@ -1630,7 +1700,7 @@ function CleaningSim({hx,eor,params}){
 function HXDetailPanel({hxts,units,selected,onSelect,eor,params,chist,plan}){
   if(!hxts) return(
     <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-8 text-center text-bcp-dgray fade-up">
-      <div className="text-3xl mb-2">📈</div>ยังไม่มีข้อมูล time-series — รัน <code className="text-bcp-black">python pipeline/export_hx_timeseries.py</code> ก่อน</div>);
+      ยังไม่มีข้อมูล time-series — รัน <code className="text-bcp-black">python pipeline/export_hx_timeseries.py</code> ก่อน</div>);
   const HXES=Object.keys(hxts);
   const sel=hxts[selected]?selected:HXES[0];
   const d=hxts[sel]; const s=d.series;
@@ -1670,7 +1740,7 @@ function HXDetailPanel({hxts,units,selected,onSelect,eor,params,chist,plan}){
             {eh.health==='critical'?'ประสิทธิภาพลดลงมาก':eh.health==='warn'?'เฝ้าระวัง':eh.health==='watch'?'ติดตาม':'ปกติ'}</span>}
           {eh&&eh.urel&&eh.urel.rate_source&&eh.urel.rate_source!=='current_reliable_run'&&(()=>{const rm=RATE_SOURCE_META[eh.urel.rate_source];return rm&&
             <span className="text-[9px] font-semibold px-2 py-0.5 rounded-full bg-bcp-orange/10 text-bcp-orange ml-1" title={rm.tip}>
-            ⚠ {rm.th}</span>;})()}</div>
+            {rm.th}</span>;})()}</div>
       </div>
       {/* degradation signals (ข้อ 6) */}
       {eh&&eh.signals&&eh.signals.length>0&&<div className="mb-2 rounded-lg bg-black/[.02] border border-black/[.05] px-3 py-2">
@@ -1706,13 +1776,13 @@ function HXDetailPanel({hxts,units,selected,onSelect,eor,params,chist,plan}){
         </div>
         <div>
           <div className="text-[12px] font-semibold text-bcp-black mb-0.5">3) อุณหภูมิ crude เข้า–ออก (°C)</div>
-          <p className="text-[10px] text-bcp-dgray mb-1">cold_in → cold_out (สายเย็น)</p>
+          <p className="text-[10px] text-bcp-dgray mb-1">cold_in > cold_out (สายเย็น)</p>
           <TsChart data={rows} events={d.events} lines={[
             {key:'cin',name:'cold in',c:BCP.blue,w:1.5},{key:'cout',name:'cold out',c:'#17becf',w:1.8}]}/>
         </div>
         {mt.has_hot&&<div>
           <div className="text-[12px] font-semibold text-bcp-black mb-0.5">4) อุณหภูมิสายร้อน เข้า–ออก (°C) · {mt.hot_stream}</div>
-          <p className="text-[10px] text-bcp-dgray mb-1">hot_in → hot_out — ตัวขับความร้อน (ใช้คำนวณ effectiveness)</p>
+          <p className="text-[10px] text-bcp-dgray mb-1">hot_in > hot_out — ตัวขับความร้อน (ใช้คำนวณ effectiveness)</p>
           <TsChart data={rows} events={d.events} lines={[
             {key:'hin',name:'hot in',c:'#C0392B',w:1.8},{key:'hout',name:'hot out',c:'#EA7600',w:1.5}]}/>
         </div>}
@@ -1750,7 +1820,7 @@ function HXDetailPanel({hxts,units,selected,onSelect,eor,params,chist,plan}){
             <td className="py-2 text-right tabular-nums">{r.duration_days!=null?Math.round(r.duration_days):'—'}</td>
             <td className={`py-2 text-right tabular-nums font-semibold ${r.dUrel_per_month<0?'text-bcp-red':'text-bcp-green'}`}>{r.dUrel_per_month!=null?(r.dUrel_per_month>0?'+':'')+fmt(r.dUrel_per_month,3):'—'}</td>
             <td className="py-2 text-right tabular-nums text-bcp-dgray">{fmt(r.R2,2)}</td>
-            <td className="py-2 text-center">{r.reliable?<span className="text-bcp-green">✓ เชื่อได้</span>:<span className="text-bcp-orange">⚠ อ่อน</span>}</td></tr>))}
+            <td className="py-2 text-center">{r.reliable?<span className="text-bcp-green">เชื่อได้</span>:<span className="text-bcp-orange">อ่อน</span>}</td></tr>))}
         </tbody>
       </table>
     </div>}
@@ -1775,15 +1845,15 @@ function CleaningAuditTable({ch,criteria,hx}){
     <div className="overflow-x-auto"><table className="w-full text-[12px]">
       <thead><tr className="text-left text-[10px] uppercase text-bcp-dgray border-b border-black/[.05]">
         <th className="py-2">วันที่</th><th className="py-2">ประเภท</th><th className="py-2 text-right">รอบก่อน dUrel/ด.</th><th className="py-2 text-center">R²</th>
-        <th className="py-2 text-right">U ก่อน→หลัง</th><th className="py-2 text-right">Q คืน (kW)</th>
+        <th className="py-2 text-right">U ก่อน>หลัง</th><th className="py-2 text-right">Q คืน (kW)</th>
         <th className="py-2 text-right">CIT คืน วัดจริง</th><th className="py-2 text-right" title="median ของคอลัมน์ซ้ายเอง (SWITCH ที่ประเมินได้และเป็นบวก) — ตัวเลขเดียวกับหน้าแผนล้าง HX">CIT อ้างอิง (median วัดจริง)</th><th className="py-2">หมายเหตุ</th></tr></thead>
       <tbody className="divide-y divide-black/[.03]">
         {cleans.map((c,i)=>{const re=c.run_ended;return(<tr key={i}>
           <td className="py-2 font-semibold text-bcp-black">{thaiDate(c.date)}</td>
           <td className="py-2"><span className="text-white text-[9px] font-semibold px-2 py-0.5 rounded-full" style={{background:EVC[c.type]||BCP.gray}}>{c.type}</span></td>
           <td className={`py-2 text-right tabular-nums ${re&&re.dUrel_per_month<0?'text-bcp-red':'text-bcp-dgray'}`}>{re&&re.dUrel_per_month!=null?fmt(re.dUrel_per_month,3):'—'}</td>
-          <td className="py-2 text-center tabular-nums">{re?(re.reliable?<span className="text-bcp-green">{fmt(re.R2,2)}✓</span>:<span className="text-bcp-orange">{fmt(re.R2,2)}⚠</span>):'—'}</td>
-          <td className="py-2 text-right tabular-nums">{c.U_before!=null&&c.U_after!=null?<span>{fmt(c.U_before,2)}→{fmt(c.U_after,2)} {c.U_recovered!=null&&<b className={c.U_recovered>0?'text-bcp-green':'text-bcp-red'}>({c.U_recovered>0?'+':''}{fmt(c.U_recovered,2)})</b>}</span>:'—'}</td>
+          <td className="py-2 text-center tabular-nums">{re?(re.reliable?<span className="text-bcp-green">{fmt(re.R2,2)} OK</span>:<span className="text-bcp-orange">{fmt(re.R2,2)} WARN</span>):'—'}</td>
+          <td className="py-2 text-right tabular-nums">{c.U_before!=null&&c.U_after!=null?<span>{fmt(c.U_before,2)}>{fmt(c.U_after,2)} {c.U_recovered!=null&&<b className={c.U_recovered>0?'text-bcp-green':'text-bcp-red'}>({c.U_recovered>0?'+':''}{fmt(c.U_recovered,2)})</b>}</span>:'—'}</td>
           <td className={`py-2 text-right tabular-nums ${c.Q_recovered_kW>0?'text-bcp-green':'text-bcp-dgray'}`}>{c.Q_recovered_kW!=null?(c.Q_recovered_kW>0?'+':'')+fmt(c.Q_recovered_kW,0):'—'}</td>
           <td className="py-2 text-right tabular-nums font-semibold">{c.cit_measured_C!=null?<span className={c.gain_estimable?(c.cit_measured_C>0?'text-bcp-green':'text-bcp-red'):'text-bcp-dgray'}>{c.cit_measured_C>0?'+':''}{fmt(c.cit_measured_C,1)}°{!c.gain_estimable&&<span title="sensitivity อ่อน/downstream">*</span>}</span>:'—'}</td>
           <td className="py-2 text-right tabular-nums text-bcp-turq">{c.cit_model_C!=null?'+'+fmt(c.cit_model_C,1)+'°':'—'}</td>
@@ -1802,7 +1872,7 @@ function CleaningAuditTable({ch,criteria,hx}){
       <div>• <b>เกณฑ์ล้าง:</b> {criteria?.clean_trigger}</div>
       <div>• <b>CIT คืน (วัดจริง):</b> {criteria?.cit_recovery_measured}</div>
       <div>• <b>CIT คืน (อ้างอิง):</b> {criteria?.cit_recovery_model}</div>
-      <div className="text-bcp-dgray">* = sensitivity อ่อน/HX ปลายน้ำ → ค่า CIT วัดจริงไม่น่าเชื่อถือ · {criteria?.note}</div>
+      <div className="text-bcp-dgray">* = sensitivity อ่อน/HX ปลายน้ำ > ค่า CIT วัดจริงไม่น่าเชื่อถือ · {criteria?.note}</div>
     </Basis>
    </div>);
 }
@@ -1826,9 +1896,9 @@ function CanonicalForecastCard({canon,hx}){
       <div className="text-[10px] font-bold uppercase tracking-wide text-bcp-green mb-1">ตัวเลขหลัก (Canonical) · {hx}</div>
       {c.canonical_projected_date?(<div className="text-[20px] font-bold text-bcp-black">{thaiDate(c.canonical_projected_date)}
         {c.canonical_interval&&<span className="text-[12px] font-normal text-bcp-dgray ml-2">(P10 {c.canonical_interval.p10}d – P90 {c.canonical_interval.p90}d)</span>}</div>)
-       :c.canonical_message==='already past threshold'?(<div className="text-[18px] font-bold text-bcp-red">⚠ เลยเกณฑ์ล้างแล้ว</div>)
+       :c.canonical_message==='already past threshold'?(<div className="text-[18px] font-bold text-bcp-red">เลยเกณฑ์ล้างแล้ว</div>)
        :(<div className="text-[15px] font-semibold text-bcp-dgray italic">Insufficient current evidence · หลักฐานปัจจุบันไม่เพียงพอ</div>)}
-      {c.sources_disagree&&<div className="mt-2 text-[10.5px] text-bcp-orange bg-bcp-orange/10 rounded px-2 py-1">⚠ 4 แหล่งข้อมูล (cross-check ด้านล่าง) ให้วันที่ต่างกันเกิน {TOLERANCE_DAYS_LABEL} วัน — ดูรายละเอียดก่อนตัดสินใจ</div>}
+      {c.sources_disagree&&<div className="mt-2 text-[10.5px] text-bcp-orange bg-bcp-orange/10 rounded px-2 py-1">4 แหล่งข้อมูล (cross-check ด้านล่าง) ให้วันที่ต่างกันเกิน {TOLERANCE_DAYS_LABEL} วัน — ดูรายละเอียดก่อนตัดสินใจ</div>}
       <details className="mt-2 text-[11px] text-bcp-dgray">
         <summary className="cursor-pointer select-none">Cross-check (4 แหล่งเดิม, ไม่ recompute)</summary>
         <div className="mt-1.5 space-y-0.5">
@@ -1841,10 +1911,37 @@ function CanonicalForecastCard({canon,hx}){
 }
 const TOLERANCE_DAYS_LABEL=30;
 
+/* Threshold-crossing forecast quality, straight from propagation_models.json's walk-forward
+   backtest. If the backtest says the crossing date is off by months and raises a false alarm
+   half the time, the UI must say so where the dates are shown. */
+function BacktestQuality({prop}){
+  const bt=prop&&prop.backtest;
+  const perModel=bt&&bt.per_model||null;
+  if(!perModel)return null;
+  // No model is "selected" in the artifact: report the BEST candidate by median absolute
+  // error (with enough backtested runs) so the disclosure is the most favourable honest one.
+  const eligible=Object.entries(perModel).filter(([,m])=>(m?.n??0)>=5&&m?.median_ae_days!=null);
+  const pool=eligible.length?eligible:Object.entries(perModel);
+  const [key,m]=pool.slice().sort((a,b)=>(a[1].median_ae_days??1e9)-(b[1].median_ae_days??1e9))[0]||[null,null];
+  if(!m)return null;
+  const nCandidates=Object.keys(perModel).length;
+  const bad=(m.false_alarm_rate_pct??0)>=25||(m.accuracy_within_30d_pct??100)<70;
+  return(
+   <div className={`mt-3 rounded-lg px-3 py-2 text-[11px] leading-relaxed ${bad?'bg-bcp-orange/20 border border-bcp-orange/40':'bg-white/10 border border-white/15'}`}>
+     <b>{bad?'⚠ คุณภาพการพยากรณ์วันข้ามเกณฑ์ยังต่ำ':'คุณภาพการพยากรณ์วันข้ามเกณฑ์'}</b> (walk-forward backtest · โมเดลที่ดีที่สุดจาก {nCandidates} ตัว = {key} · n={m.n??'—'}):
+     MAE {m.mae_days!=null?`${m.mae_days} วัน`:'—'} · median {m.median_ae_days!=null?`${m.median_ae_days} วัน`:'—'} ·
+     bias {m.bias_days!=null?`${m.bias_days>0?'+':''}${m.bias_days} วัน`:'—'} ·
+     แม่นภายใน 30 วัน {m.accuracy_within_30d_pct!=null?`${m.accuracy_within_30d_pct}%`:'—'} ·
+     false alarm {m.false_alarm_rate_pct!=null?`${m.false_alarm_rate_pct}%`:'—'} ·
+     พลาดเตือน {m.missed_warning_rate_pct!=null?`${m.missed_warning_rate_pct}%`:'—'}
+     {bad&&<span> — ใช้เป็นการจัดลำดับ/ช่วงความเสี่ยงเท่านั้น อย่าใช้ P50 เป็นวันนัดล้าง</span>}
+   </div>);
+}
+
 function PrognosticsPanel({phm,units,selected,onSelect,canon}){
   if(!phm||!phm.rul)return(
     <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-8 text-center text-bcp-dgray fade-up">
-      <div className="text-3xl mb-2">🔮</div>ยังไม่มีข้อมูล Prognostics — รัน <code className="text-bcp-black">python pipeline/phm_analysis.py</code> ก่อน</div>);
+      ยังไม่มีข้อมูล Prognostics — รัน <code className="text-bcp-black">python pipeline/phm_analysis.py</code> ก่อน</div>);
   const {rul,rel,prop,drv}=phm;
   const list=useMemo(()=>Object.keys(rul).filter(h=>units[h]).map(h=>({hx:h,...rul[h]}))
     .sort((a,b)=>(b.prob_90??-1)-(a.prob_90??-1)),[rul,units]);
@@ -1859,6 +1956,10 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
       <h2 className="text-[16px] font-bold">Prognostics & Risk · {COPY.rul_th} ({COPY.rul})</h2>
       <p className="text-[11.5px] text-white/55 mt-1">{COPY.rul_th} (Monte-Carlo P10/P50/P90) · {COPY.weibull_th} · หน่วยเชิงกายภาพ/ความน่าจะเป็นล้วน — ไม่ใช่วันนัดล้างที่ยืนยันแล้ว</p>
       <p className="text-[10.5px] text-white/40 mt-1">ตารางและกล่องด้านล่างทั้งหมด = รายละเอียด cross-check (4 วิธีคำนวณเดิม, ไม่รวมกัน) — ตัวเลขหลักดูที่กล่องด้านบน</p>
+      {/* Forecast-quality disclosure (audit 2026-07-26): a projected crossing date is only as
+          good as the walk-forward threshold-crossing backtest behind it. Showing the measured
+          error/false-alarm rate next to the dates prevents reading P50 as a plan date. */}
+      <BacktestQuality prop={prop}/>
     </div>
 
     {/* RUL risk table */}
@@ -1890,7 +1991,7 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
         <p className="text-[11px] text-bcp-dgray mt-0.5 mb-2">{COPY.weibull_th} จากประวัติรอบเดินเครื่อง · เส้น = โอกาสยัง "สะอาดพอ" R(t)</p>
         {RL?(<>
           <div className="grid grid-cols-3 gap-2 mb-3 text-center">
-            <div className="rounded-lg bg-black/[.03] p-2"><div className="text-[10px] text-bcp-dgray">Weibull shape</div><div className="text-[16px] font-bold">{fmt(RL.shape,2)}</div><div className="text-[8.5px] text-bcp-dgray">{RL.shape>1?'เสื่อมเร็วขึ้นตามเวลา':'สุ่ม'}</div></div>
+            <div className="rounded-lg bg-black/[.03] p-2"><div className="text-[10px] text-bcp-dgray">Weibull shape</div><div className="text-[16px] font-bold">{fmt(RL.shape,2)}</div><div className="text-[8.5px] text-bcp-dgray">{RL.hazard_status==='INCREASING_CONFIRMED'?'เสื่อมเร็วขึ้นตามเวลา (ยืนยันทางสถิติ)':'ทิศทาง hazard ยังไม่ยืนยัน'}</div></div>
             <div className="rounded-lg bg-black/[.03] p-2"><div className="text-[10px] text-bcp-dgray">MTBC (เฉลี่ย)</div><div className="text-[16px] font-bold">{Math.round(RL.mtbc)}<span className="text-[10px] font-normal"> วัน</span></div></div>
             <div className="rounded-lg bg-black/[.03] p-2"><div className="text-[10px] text-bcp-dgray">อายุปัจจุบัน</div><div className="text-[16px] font-bold">{Math.round(RL.days_on_duty)}<span className="text-[10px] font-normal"> วัน</span></div></div>
           </div>
@@ -1906,7 +2007,17 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
             <span className="text-bcp-dgray" title={COPY.prob_cleaning}>P(ต้องล้างภายใน) — {COPY.prob_cleaning_th}: </span>
             <span>30d <b style={{color:BCP.orange}}>{Math.round(RL.prob_30)}%</b> · 60d <b style={{color:BCP.orange}}>{Math.round(RL.prob_60)}%</b> · 90d <b style={{color:BCP.red}}>{Math.round(RL.prob_90)}%</b></span>
           </div>
-          {RL.confidence!=='ok'&&<div className="mt-2 text-[10.5px] text-bcp-orange bg-bcp-orange/10 rounded px-2 py-1">⚠ n={RL.n_runs} รอบ (น้อย) — ใช้ค่า shape ร่วมจาก pool, ความเชื่อมั่นต่ำ</div>}
+          {RL.confidence!=='ok'&&<div className="mt-2 text-[10.5px] text-bcp-orange bg-bcp-orange/10 rounded px-2 py-1">n={RL.n_runs} รอบ (น้อย) — ใช้ค่า shape ร่วมจาก pool, ความเชื่อมั่นต่ำ</div>}
+          {/* Hazard-direction gate (audit 2026-07-26): fouling implies shape>1. If the pooled CI
+              spans or sits below 1, age-based risk is a cross-check only -- the numbers stay
+              visible but must not be read as "older run = riskier". */}
+          {RL.usable_for_age_based_planning!==true&&<div className="mt-2 text-[10.5px] text-bcp-black/80 bg-black/[.05] border border-black/10 rounded px-2 py-1.5 leading-relaxed">
+            ⚠ ความเสี่ยงตามอายุยังใช้วางแผนไม่ได้ ({RL.hazard_status}) — {RL.hazard_reason}
+            {rel?._pooled&&<span>{' '}· pooled shape {fmt(rel._pooled.shape,2)} CI [{fmt(rel._pooled.shape_ci?.[0],2)}, {fmt(rel._pooled.shape_ci?.[1],2)}]
+              {rel._pooled.shape_scale_free!=null&&<span>, scale-free {fmt(rel._pooled.shape_scale_free,2)}</span>}
+              {' '}· observed {rel._pooled.n_observed}/{rel._pooled.n} รอบ (censored {rel._pooled.n_censored})
+              {rel._pooled.restricted_mean_days!=null&&<span> · RMST {Math.round(rel._pooled.restricted_mean_days)} วัน เทียบ MTBC {Math.round(rel._pooled.mtbc)} วัน</span>}</span>}
+          </div>}
         </>):<div className="text-bcp-dgray text-[12px] py-6 text-center">ไม่มีข้อมูล reliability</div>}
       </div>
 
@@ -1920,7 +2031,7 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
           <table className="w-full text-[12px] mb-3">
             <thead><tr className="text-left text-[10px] uppercase text-bcp-dgray border-b border-black/[.05]"><th className="py-1.5">Model</th><th className="py-1.5 text-right">AIC (ต่ำ=ดี)</th><th className="py-1.5 text-right">Backtest RMSE (วัน)</th></tr></thead>
             <tbody>{PR.models.map(m=>(<tr key={m.name} className="border-b border-black/[.03]">
-              <td className="py-1.5 font-semibold">{m.name}{m.name===PR.best_model&&<span className="ml-1 text-bcp-green">✓</span>}</td>
+              <td className="py-1.5 font-semibold">{m.name}{m.name===PR.best_model&&<span className="ml-1 text-[9px] font-semibold">BEST</span>}</td>
               <td className="py-1.5 text-right tabular-nums">{fmt(m.aic,1)}</td>
               <td className="py-1.5 text-right tabular-nums text-bcp-dgray">{prop.backtest_rmse_days?.[m.name]??'—'}</td></tr>))}</tbody>
           </table>
@@ -1932,7 +2043,7 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
     {/* drivers (ข้อ 3: gated on leave-HX-out CV beating the constant-mean baseline) */}
     {drv&&<div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-5">
       <h3 className="text-[14px] font-bold text-bcp-black">ตัวแปรที่มีผลต่ออัตราการเกิดตะกรัน ({COPY.shap_driver})</h3>
-      <p className="text-[11px] text-bcp-dgray mt-0.5 mb-3">{COPY.shap_driver_th} (SHAP) จาก {drv.n} รอบเดินเครื่อง (CV: {drv.cv_method||'—'}) · ลูกศร = ทิศทาง (↑ ตัวแปร → ตะกรันเพิ่ม/ลด)</p>
+      <p className="text-[11px] text-bcp-dgray mt-0.5 mb-3">{COPY.shap_driver_th} (SHAP) จาก {drv.n} รอบเดินเครื่อง (CV: {drv.cv_method||'—'}) · ลูกศร = ทิศทาง (ตัวแปรสูงขึ้น ทำให้ตะกรันเพิ่ม/ลด)</p>
       {drv.show_in_dashboard?(<div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div style={{width:'100%',height:200}}><ResponsiveContainer>
           <BarChart data={drv.drivers.slice(0,7).map(d=>({name:d.label,v:+d.importance,dir:d.direction}))} layout="vertical" margin={{left:10,right:16,top:4,bottom:0}}>
@@ -1943,11 +2054,11 @@ function PrognosticsPanel({phm,units,selected,onSelect,canon}){
             <Bar dataKey="v" radius={[0,6,6,0]} barSize={15}>{drv.drivers.slice(0,7).map((d,i)=><Cell key={i} fill={d.direction>0?BCP.red:BCP.green}/>)}</Bar>
           </BarChart></ResponsiveContainer></div>
         <div>
-          <div className="text-[12px] font-semibold text-bcp-black mb-2">💡 แนวทางลดอัตราการเสื่อม (levers)</div>
-          {drv.levers.length?drv.levers.map((l,i)=><div key={i} className="text-[11.5px] text-bcp-black/80 mb-1.5 flex gap-1.5"><span className="text-bcp-green">▸</span>{l}</div>)
+          <div className="text-[12px] font-semibold text-bcp-black mb-2">แนวทางลดอัตราการเสื่อม (levers)</div>
+          {drv.levers.length?drv.levers.map((l,i)=><div key={i} className="text-[11.5px] text-bcp-black/80 mb-1.5 flex gap-1.5"><span aria-hidden="true">-</span>{l}</div>)
             :<div className="text-[11.5px] text-bcp-dgray">ไม่มี lever ที่ควบคุมได้ชัดเจนจากข้อมูลชุดนี้</div>}
           <div className="mt-3 text-[10.5px] text-bcp-orange bg-bcp-orange/10 rounded-lg px-3 py-2">
-            ⚠ <b>อ่านอย่างระวัง:</b> CV R² = {fmt(drv.cv_r2_mean,2)} (n={drv.n}, baseline R² = {fmt(drv.baseline_r2_mean,2)}) — โมเดลนี้ยัง<b>ทำนายไม่ได้ดี out-of-sample</b> ตัวแปรข้างต้นเป็น<b>ความสัมพันธ์เชิงสังเกต (associative)</b> ไม่ใช่สาเหตุที่พิสูจน์แล้ว ใช้เป็นสมมติฐานตั้งต้น
+            <b>อ่านอย่างระวัง:</b> CV R² = {fmt(drv.cv_r2_mean,2)} (n={drv.n}, baseline R² = {fmt(drv.baseline_r2_mean,2)}) — โมเดลนี้ยัง<b>ทำนายไม่ได้ดี out-of-sample</b> ตัวแปรข้างต้นเป็น<b>ความสัมพันธ์เชิงสังเกต (associative)</b> ไม่ใช่สาเหตุที่พิสูจน์แล้ว ใช้เป็นสมมติฐานตั้งต้น
           </div>
         </div>
       </div>):(
@@ -1992,7 +2103,7 @@ function EvidencePanel({ev,econ}){
     <div>
       <div className="text-[12px] font-bold text-bcp-black mb-2">ที่มาข้อมูล (Data provenance)</div>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        <EvStat label="ช่วงข้อมูล" value={`${(d.date_start||'').slice(2)}→${(d.date_end||'').slice(2)}`} sub={`${d.n_days_cit?.toLocaleString()||'—'} วัน (CIT)`}/>
+        <EvStat label="ช่วงข้อมูล" value={`${(d.date_start||'').slice(2)}>${(d.date_end||'').slice(2)}`} sub={`${d.n_days_cit?.toLocaleString()||'—'} วัน (CIT)`}/>
         <EvStat label="Heat Exchanger" value={d.n_hx??'—'} sub="ตัวที่ติดตาม"/>
         <EvStat label="รอบเดินเครื่อง" value={d.n_fouling_runs??'—'} sub="fouling-rate runs"/>
         <EvStat label="เหตุการณ์ล้าง" value={d.n_cleaning_events_audited??'—'} sub="audited (2021-2026)"/>
@@ -2015,7 +2126,7 @@ function EvidencePanel({ev,econ}){
             <td className="py-2 font-semibold text-bcp-black">{m.name}</td>
             <td className="py-2"><span className="text-[10px] px-1.5 py-0.5 rounded-full" style={{background:(base?BCP.green:m.role==='rejected'?BCP.red:BCP.dgray)+'18',color:base?BCP.green:m.role==='rejected'?BCP.red:BCP.dgray}}>{m.role}</span></td>
             <td className="py-2 text-right tabular-nums font-semibold">{m.cv_r2!=null?m.cv_r2.toFixed(2):'—'}</td>
-            <td className="py-2 text-center font-bold" style={{color:verdictColor(m.beats_persistence)}}>{base?'— (baseline)':m.beats_persistence===false?'✗ ไม่ชนะ':m.beats_persistence===true?'✓':'—'}</td>
+            <td className="py-2 text-center font-bold" style={{color:verdictColor(m.beats_persistence)}}>{base?'— (baseline)':m.beats_persistence===false?'ไม่ชนะ':m.beats_persistence===true?'ชนะ':'—'}</td>
             <td className="py-2 text-[10.5px] text-bcp-dgray max-w-[280px]">{m.note}</td></tr>);})}
         </tbody></table></div>
       <div className="mt-3 rounded-lg bg-bcp-orange/[.06] border border-bcp-orange/15 px-3 py-2 text-[11.5px] text-bcp-black/80">
@@ -2035,7 +2146,7 @@ function EvidencePanel({ev,econ}){
           <div className="mt-1 text-[15px] font-bold text-bcp-black">CV R² = {val.degradation_drivers.value?.toFixed?.(1)??val.degradation_drivers.value}</div>
           <div className="text-[10.5px] text-bcp-dgray mt-1">{val.degradation_drivers.note}</div></div>}
         {fgck&&fgck.available&&fgck.n_events>0&&<div className="rounded-xl border border-black/[.06] bg-black/[.015] px-3.5 py-3">
-          <div className="text-[10px] uppercase font-semibold text-bcp-dgray">สูตร ΔCIT→FG cross-check</div>
+          <div className="text-[10px] uppercase font-semibold text-bcp-dgray">สูตร ΔCIT>FG cross-check</div>
           <div className="mt-1 text-[15px] font-bold text-bcp-black">ratio {fgck.median_ratio_measured_vs_plant}× (โรงงาน) / {fgck.median_ratio_measured_vs_legacy}× (legacy)</div>
           <div className="text-[10.5px] text-bcp-dgray mt-1">measured/predicted FG-flow drop, median จาก {fgck.n_events} เหตุการณ์ล้าง terminal HX จริง (1FI028.pv ก่อน/หลังล้าง ±{fgck.window_days} วัน) — {fgck.note}</div></div>}
       </div>
@@ -2064,7 +2175,7 @@ function EvidencePanel({ev,econ}){
       <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-5">
         <div className="text-[13px] font-bold text-bcp-black mb-2">ข้อจำกัดที่ยอมรับตรง ๆ (caveats)</div>
         <ul className="space-y-2">
-          {(ev.caveats||[]).map((c,i)=><li key={i} className="flex gap-2 text-[11.5px] text-bcp-black/80"><span className="text-bcp-orange mt-0.5">▸</span>{c}</li>)}
+          {(ev.caveats||[]).map((c,i)=><li key={i} className="flex gap-2 text-[11.5px] text-bcp-black/80"><span className="mt-0.5" aria-hidden="true">-</span>{c}</li>)}
         </ul>
       </div>
       <div className="rounded-2xl bg-white shadow-card border border-black/[.04] p-5">
@@ -2077,6 +2188,9 @@ function EvidencePanel({ev,econ}){
           <div><span className="text-[10px] uppercase font-semibold text-bcp-dgray">แนวโน้มความเชื่อมั่นต่ำ (R² ต่ำ)</span>
             <div className="mt-0.5">{(ev.live_flags?.low_confidence_trend_hx||[]).length?ev.live_flags.low_confidence_trend_hx.map(h=><span key={h} className="inline-block text-[11px] font-semibold bg-black/[.05] text-bcp-dgray px-2 py-0.5 rounded-full mr-1 mb-1">{h}</span>):<span className="text-bcp-dgray">— ไม่มี</span>}</div></div>
         </div>
+        {ev.live_flags?.saturation_note&&<div className="mt-2 rounded-lg bg-bcp-orange/[.08] border border-bcp-orange/25 px-3 py-2 text-[11.5px]">
+          ⚠ ธงอิ่มตัว ({(ev.live_flags.saturated_flags||[]).join(', ')} ติดครบ {ev.live_flags.n_tracked_hx} HX) — {ev.live_flags.saturation_note}
+        </div>}
         <div className="mt-3 text-[10px] text-bcp-dgray leading-relaxed">{ev.live_flags?.note}</div>
       </div>
     </div>
@@ -2118,6 +2232,7 @@ function App(){
   // FurnacePanel's edit and CleaningPlanPanel's "คำนวณใหม่" POST body always agree; localStorage
   // is just a reload convenience, not the source of truth while the tab is open. Declared here
   // (before the `if(loading)` early return below) since hooks must run unconditionally.
+  const [snapStatus,setSnapStatus]=useState(null);   // /api/snapshot-status (fail-closed gate)
   const [fgLimitOv,setFgLimitOv]=useState(()=>{try{const v=JSON.parse(localStorage.getItem('cpht_fg_flow_limit_override')||'null');return typeof v==='number'?v:null;}catch(e){return null;}});
   const setFgLimitOvPersist=v=>{setFgLimitOv(v);localStorage.setItem('cpht_fg_flow_limit_override',JSON.stringify(v));};
 
@@ -2142,10 +2257,16 @@ function App(){
     }
   },[econ]);
 
-  const load=useCallback(()=>{
+  const load=useCallback(async()=>{
     setLoading(true);
+    setErr(null);
+    // Gate BEFORE any artifact request: nothing is fetched, and therefore nothing can be
+    // rendered, until the published generation is verified end-to-end.
+    const status=await fetchSnapshotStatus();
+    setSnapStatus(status);
+    if(!status.ready){setLoading(false);return;}
     const opt=n=>loadJSON(n).catch(()=>null); // optional files (may not be generated yet)
-    Promise.all([loadJSON('hx_ranking.json'),loadJSON('cleaning_recommendations.json'),loadJSON('model_metrics.json'),loadJSON('forecast_6mo.json'),loadJSON('pfd_topology.json'),
+    return Promise.all([loadJSON('hx_ranking.json'),loadJSON('cleaning_recommendations.json'),loadJSON('model_metrics.json'),loadJSON('forecast_6mo.json'),loadJSON('pfd_topology.json'),
       opt('rul.json'),opt('reliability.json'),opt('propagation_models.json'),opt('drivers.json'),opt('hx_timeseries.json'),
       opt('end_of_run.json'),opt('economics.json'),opt('cleaning_logistics.json'),opt('cleaning_history.json'),
       opt('tam_analysis.json'),opt('evidence.json'),opt('cleaning_plan.json'),opt('engineering_priority.json'),opt('cit_simulation.json'),opt('canonical_forecast.json')])
@@ -2153,7 +2274,7 @@ function App(){
         setPhm({rul,rel,prop,drv});setHxts(ts);setEor(eo);setEcon(ec);setLogi(lg);setChist(ch);setTamA(ta);setEv(evd);setPlan(pl);setEngPriority(ep||[]);setCitSim(cs);setCanon(cn);setLoading(false);})
       .catch(e=>{setErr(e.message);setLoading(false);});
   },[]);
-  useEffect(load,[load]);
+  useEffect(()=>{load();},[load]);   // load() is async: never return its promise as a cleanup fn
 
   // Freshness check (Phase 1 item B4 + Phase 2 Part F): server.py's /api/run "quick update"
   // only regenerates pfd_topology.json (see its own docstring above and
@@ -2216,7 +2337,7 @@ function App(){
         headers:{'X-Filename':file.name,'X-Params':JSON.stringify(p)}});
       const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status)+(j.missing_tags?' — ขาด: '+j.missing_tags.join(', '):''));
-      setRerun({busy:false,msg:'✓ '+(j.message||'สำเร็จ')+' · โหลดผลใหม่แล้ว',err:false});
+      setRerun({busy:false,msg:''+(j.message||'สำเร็จ')+' · โหลดผลใหม่แล้ว',err:false});
       load();
     }catch(e){
       setRerun({busy:false,err:true,msg:'ไม่สำเร็จ: '+e.message+' — หากยังไม่เปิด backend ให้รัน: python backend/server.py แล้วเปิด http://localhost:8899'});
@@ -2229,17 +2350,20 @@ function App(){
       const r=await fetch('/api/run-full',{method:'POST',body:file||null,headers});
       const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
-      setRerun({busy:false,err:false,msg:'✓ '+(j.message||'เริ่มแล้ว')+' — '+(j.note||'')});
+      setRerun({busy:false,err:false,msg:''+(j.message||'เริ่มแล้ว')+' — '+(j.note||'')});
     }catch(e){
       setRerun({busy:false,err:true,msg:'ไม่สำเร็จ: '+e.message+' — เปิด backend: python backend/server.py'});
     }
   },[]);
 
   if(loading)return <Splash/>;
+  if(snapStatus&&!snapStatus.ready)return <SnapshotFailClosed status={snapStatus} onRetry={load}/>;
   if(err)return <ErrBox msg={err}/>;
 
   const curUnit=units[selected], curFc=forecast[selected], simActive=simHX===selected;
-  const urgent=recs.filter(r=>(r.recommended_action||'').startsWith('Clean now')).length;
+  // candidate = screening flag that survived the noise/evidence guards (never a work order)
+  const urgent=recs.filter(r=>['critical'].includes(statusOf({...r,priority_rank:r.priority_rank??1}))).length;
+  const lowEvidence=recs.filter(r=>{const s=statusOf({...r,priority_rank:r.priority_rank??1});return s==='noise'||s==='insufficient';}).length;
   const atRisk=recs.filter(r=>r.at_risk_within_6mo).length;
   const cit=topo?.furnace?.find(x=>x.key==='CIT')?.value;
   const tamDays=daysBetween(new Date(),params.NEXT_TAM);
@@ -2250,17 +2374,31 @@ function App(){
   const artifactGenerations=[topo,models,forecast,econ,plan,ev].map(x=>x?._meta?.generation_id).filter(Boolean);
   const mixedGeneration=(new Set(artifactGenerations)).size>1;
   const generationId=topo?._meta?.generation_id;
+  // Client-side lineage gate: even a backend-verified snapshot is refused if the artifacts
+  // actually delivered to this browser disagree on their generation, or if a required
+  // artifact arrived without one (e.g. served by a plain static file server that has no
+  // snapshot verification at all). Fail closed — do not render a mixed-generation plan.
+  const lineageErrors=DEMO?[]:[
+    ...(mixedGeneration?[`artifacts disagree on generation_id: ${[...new Set(artifactGenerations)].join(', ')}`]:[]),
+    ...(!topo?._meta?.generation_id?['pfd_topology.json has no generation_id (unpublished or unverified source)']:[]),
+    ...(snapStatus?.generation_id&&generationId&&snapStatus.generation_id!==generationId
+        ?[`delivered artifacts (${generationId}) are not the published generation (${snapStatus.generation_id})`]:[]),
+  ];
+  if(lineageErrors.length)return <SnapshotFailClosed
+    status={{ready:false,generation_id:generationId||null,
+             snapshot:snapStatus?.snapshot||null,published_at:snapStatus?.published_at||null,
+             errors:lineageErrors}} onRetry={load}/>;
 
-  const TABS=[['overview','ภาพรวม & P&ID'],['plan','แผนล้าง HX'],['phm','พยากรณ์ & ความเสี่ยง'],['furnace','เตา & โมเดล Optimization'],['evidence','หลักฐาน & ความเชื่อมั่น']];
+  const TABS=[['overview','ภาพรวม & P&ID'],['network','เครือข่าย & Joint Scenario'],['plan','แผนล้าง HX'],['phm','พยากรณ์ & ความเสี่ยง'],['furnace','เตา & โมเดล Optimization'],['evidence','หลักฐาน & ความเชื่อมั่น']];
 
   return(
-   <div className="min-h-screen font-sans text-bcp-black">
+   <div className="cpht-mono-shell min-h-screen font-sans text-bcp-black">
     {DEMO && <div className="bg-bcp-orange text-white text-[12px] text-center py-1.5 px-4 font-medium">
-     🔒 DEMO · ข้อมูลจำลอง (anonymized) — tag และค่าทั้งหมดถูกสุ่มแทน ไม่ใช่ข้อมูลจริงของโรงงาน · ฟังก์ชันอัปโหลด/วิเคราะห์ปิดในโหมดนี้</div>}
-    {!DEMO && <div className={`${mixedGeneration?'bg-bcp-red':'bg-amber-500'} text-white text-[11px] text-center py-1.5 px-4 font-medium`}>
-      {mixedGeneration
-        ? '⛔ ARTIFACT GENERATION MISMATCH — ห้ามใช้ผลประกอบการตัดสินใจ กรุณารัน full pipeline ใหม่'
-        : `⚠ ENGINEERING REVIEW MODE · ${assumptionCount} candidate/assumption items ยังไม่ใช่ค่าที่โรงงานอนุมัติ${generationId?' · '+generationId:''}`}
+     DEMO · ข้อมูลจำลอง (anonymized) — tag และค่าทั้งหมดถูกสุ่มแทน ไม่ใช่ข้อมูลจริงของโรงงาน · ฟังก์ชันอัปโหลด/วิเคราะห์ปิดในโหมดนี้</div>}
+    {/* A generation mismatch no longer reaches this banner: it fails closed above
+        (SnapshotFailClosed) instead of letting a mixed plan render behind a warning strip. */}
+    {!DEMO && <div className="bg-amber-500 text-white text-[11px] text-center py-1.5 px-4 font-medium">
+      {`ENGINEERING REVIEW MODE · ${assumptionCount} candidate/assumption items ยังไม่ใช่ค่าที่โรงงานอนุมัติ${generationId?' · '+generationId:''}`}
     </div>}
     <header className="sticky top-0 z-30 glass border-b border-black/[.06]">
       <div className="max-w-[1440px] mx-auto px-6 h-[58px] flex items-center justify-between">
@@ -2281,10 +2419,10 @@ function App(){
     <main className="max-w-[1440px] mx-auto px-5 py-6 space-y-5">
       {tab==='overview'&&<>
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Kpi icon="🌡" tone={cit<params.CIT_MIN?'orange':'green'} label="CIT ปัจจุบัน" value={`${fmt(cit,1)}°C`} sub={cit<params.CIT_MIN?`ต่ำกว่าเกณฑ์ ${params.CIT_MIN}°C`:`เป้า ${params.CIT_TARGET}°C`} foot={`ขาด ${fmt(Math.max(0,params.CIT_TARGET-cit),1)}°C จากเป้า`}/>
-          <Kpi icon="🧽" tone={urgent>3?'orange':'green'} label="ต้องล้างด่วน" value={`${urgent} HX`} sub={`จาก ${recs.length} ที่ติดตาม`} foot={`เสี่ยงใน 6 เดือน: ${atRisk}`}/>
-          <Kpi icon="🏆" tone="orange" label="อันดับ 1 (ความเสี่ยง)" value={top1?.HX||'—'} sub={top1?`Priority ${fmt(top1.engineering_priority_score,2)}`:''} foot={`${top1?(effortTH[top1.effort_tier]||'—'):''} · อันดับความเสี่ยง (Prob×Consequence/Effort) — ใช้เป็นลำดับหลักเดียวกับแท็บ "แผนล้าง HX" แล้ว (ความคุ้มค่า×ข้อจำกัดเป็นข้อมูลประกอบ ไม่ใช่ตัวจัดอันดับ)`}/>
-          <Kpi icon="🛠" tone="blue" label="TAM ถัดไป" value={`${tamDays} วัน`} sub={thaiDate(params.NEXT_TAM)} foot="Turnaround Maintenance"/>
+          <Kpi icon="CIT" tone={cit<params.CIT_MIN?'orange':'green'} label="CIT ปัจจุบัน" value={`${fmt(cit,1)}°C`} sub={cit<params.CIT_MIN?`ต่ำกว่าเกณฑ์ ${params.CIT_MIN}°C`:`เป้า ${params.CIT_TARGET}°C`} foot={`ขาด ${fmt(Math.max(0,params.CIT_TARGET-cit),1)}°C จากเป้า`}/>
+          <Kpi icon="CLEAN" tone={urgent>3?'orange':'green'} label="ควรตรวจสอบ (candidate)" value={`${urgent} HX`} sub={`จาก ${recs.length} ที่ติดตาม · หลักฐานไม่พอ/ในช่วง noise: ${lowEvidence}`} foot={`เสี่ยงใน 6 เดือน: ${atRisk} · ไม่ใช่คำสั่งล้าง ต้องให้วิศวกรอนุมัติ`}/>
+          <Kpi icon="RISK" tone="orange" label="อันดับ 1 (ความเสี่ยง)" value={top1?.HX||'—'} sub={top1?`Priority ${fmt(top1.engineering_priority_score,2)}`:''} foot={`${top1?(effortTH[top1.effort_tier]||'—'):''} · อันดับความเสี่ยง (Prob×Consequence/Effort) — ใช้เป็นลำดับหลักเดียวกับแท็บ "แผนล้าง HX" แล้ว (ความคุ้มค่า×ข้อจำกัดเป็นข้อมูลประกอบ ไม่ใช่ตัวจัดอันดับ)`}/>
+          <Kpi icon="TAM" tone="blue" label="TAM ถัดไป" value={`${tamDays} วัน`} sub={thaiDate(params.NEXT_TAM)} foot="Turnaround Maintenance"/>
         </section>
         <PID topo={topo} units={units} selected={selected} onSelect={onSelect}/>
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -2293,6 +2431,7 @@ function App(){
         </section>
         <HXDetailPanel hxts={hxts} units={units} selected={selected} onSelect={onSelect} eor={eor} params={params} chist={chist} plan={plan}/>
       </>}
+      {tab==='network'&&<NetworkEvidencePanel topo={topo}/>}
       {tab==='phm'&&<PrognosticsPanel phm={phm} units={units} selected={selected} onSelect={onSelect} canon={canon}/>}
       {tab==='plan'&&<>
         <CleaningPlanPanel plan={plan} onPlanUpdated={setPlan} fgLimitOv={fgLimitOv} citSim={citSim} onCitSimUpdated={setCitSim} eor={eor}/>
@@ -2322,9 +2461,41 @@ function Kpi({icon,label,value,sub,foot,tone='green'}){
       <div><div className="text-[10px] font-semibold uppercase tracking-[.12em] text-bcp-dgray">{label}</div>
         <div className="mt-2 text-[26px] leading-none font-bold text-bcp-black">{value}</div>
         {sub&&<div className="mt-1 text-[12px] font-medium" style={{color:acc}}>{sub}</div>}</div>
-      <div className="text-xl grid place-items-center h-9 w-9 rounded-xl" style={{background:`${acc}14`,color:acc}}>{icon}</div></div>
+      <div className="grid place-items-center h-6 px-2 border text-[10px] font-bold tracking-[.1em] tabular-nums" style={{borderColor:acc,color:acc}}>{icon}</div></div>
       {foot&&<div className="mt-3 pt-2.5 border-t border-black/[.04] text-[10.5px] text-bcp-dgray">{foot}</div>}</div>
   </div>);
+}
+/* Fail-closed screen (ข้อ 3): shown INSTEAD of every analytical panel whenever the
+   published generation cannot be verified end-to-end (pointer / run manifest / artifact
+   SHA-256 / generation lineage / pipeline-step readiness). No number is rendered from an
+   unverified or mixed-generation source -- an unverifiable snapshot is "NO DATA", never a
+   silently degraded dashboard. */
+function SnapshotFailClosed({status,onRetry}){
+  const errors=(status&&status.errors)||[];
+  return(
+   <div className="min-h-screen grid place-items-center p-6 bg-white">
+    <div className="max-w-2xl w-full border-2 border-bcp-black rounded-2xl p-6" role="alert" aria-live="assertive">
+     <div className="text-[11px] tracking-widest font-semibold text-bcp-dgray">READ-ONLY DECISION SUPPORT</div>
+     <h1 className="mt-1 text-xl font-bold">NO VERIFIED SNAPSHOT — ไม่แสดงผลวิเคราะห์</h1>
+     <p className="text-sm mt-2 leading-relaxed">
+      ระบบไม่พบ (หรือไม่สามารถตรวจสอบ) generation ที่เผยแพร่แบบ immutable ได้ ทุกตัวเลขจึงถูกระงับไว้ทั้งหมด
+      เพื่อไม่ให้ใช้ผลที่ตรวจสอบที่มาไม่ได้ประกอบการตัดสินใจ — สถานะนี้คือ <b>INVESTIGATE — DO NOT SCHEDULE</b>
+     </p>
+     <div className="mt-4 text-[12px]">
+      <div>generation: <code>{(status&&status.generation_id)||'—'}</code></div>
+      <div>snapshot: <code>{(status&&status.snapshot)||'—'}</code></div>
+      <div>published_at: <code>{(status&&status.published_at)||'—'}</code></div>
+     </div>
+     {errors.length>0&&<ul className="mt-3 text-[12px] list-disc pl-5 space-y-1">
+       {errors.map((e,i)=><li key={i}><code>{e}</code></li>)}
+     </ul>}
+     <pre className="mt-4 bg-bcp-black text-bcp-lime text-[12px] rounded-lg p-3 overflow-x-auto">python pipeline/run_all.py{'\n'}python backend/server.py</pre>
+     <button onClick={onRetry}
+       className="mt-4 min-h-[44px] px-4 border-2 border-bcp-black rounded-lg text-sm font-semibold hover:bg-bcp-black hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+      ตรวจสอบสถานะอีกครั้ง
+     </button>
+    </div>
+   </div>);
 }
 function Splash(){return <div className="min-h-screen grid place-items-center"><div className="text-center"><div className="mx-auto h-14 w-14 rounded-full border-[3px] border-bcp-gray/30 border-t-bcp-green animate-spin"/><div className="mt-5 text-bcp-dgray text-sm">กำลังโหลด…</div></div></div>;}
 function ErrBox({msg}){return <div className="min-h-screen grid place-items-center p-6"><div className="max-w-md bg-white rounded-2xl shadow-card p-6 border-l-4 border-bcp-orange"><div className="font-bold text-bcp-orange text-lg">โหลดข้อมูลไม่สำเร็จ</div><p className="text-sm mt-2">{msg}</p><pre className="mt-3 bg-bcp-black text-bcp-lime text-[12px] rounded-lg p-3 overflow-x-auto">cd dashboard{'\n'}python -m http.server 8811</pre><p className="text-[12px] text-bcp-dgray mt-2">เปิด http://localhost:8811/</p></div></div>;}

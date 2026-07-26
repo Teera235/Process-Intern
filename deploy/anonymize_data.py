@@ -120,6 +120,11 @@ def main():
     (DEMO / 'index.html').write_text(html, encoding='utf-8')
     if (DASH / 'bangchak-logo.png').exists():
         shutil.copy2(DASH / 'bangchak-logo.png', DEMO / 'bangchak-logo.png')
+    # index.html loads ./js/network-evidence.js (mono network panel + its stylesheet) with a
+    # plain <script src>, so the demo build must ship it too -- otherwise the network tab
+    # raises a ReferenceError instead of rendering. These files contain no plant data.
+    if (DASH / 'js').is_dir():
+        shutil.copytree(DASH / 'js', DEMO / 'js')
 
     # 2) anonymized data
     leaked = []
