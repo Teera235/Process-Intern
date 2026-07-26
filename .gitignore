@@ -77,6 +77,10 @@ reports/figures/
 reports/tables/
 reports/executed_notebooks/
 reports/runtime_snapshots/
+# Local reference library: publisher PDFs (fouling literature) and vendor concept sheets used
+# while building the cleaning-scenario workbench. They are cited by path in the artifact but are
+# NOT redistributed here (licensing); the citation test skips when the folder is absent.
+reports/รูปโปรเจค/
 models/*
 !models/.gitkeep
 data/raw/

@@ -2413,6 +2413,9 @@ function App(){
       </div>
       <div className="max-w-[1440px] mx-auto px-6 flex gap-1 text-[13px]">
         {TABS.map(([k,l])=>(<button key={k} onClick={()=>setTab(k)} className={`tabbtn relative px-3 py-2.5 text-bcp-dgray hover:text-bcp-black ${tab===k?'active':''}`}>{l}</button>))}
+        {/* Separate engineer-facing workbench: clean vs no-clean comparison, per-HX Q/U effect,
+            network cascade, top-5 recommendation, and the equation/reference basis. */}
+        <a href="./scenario.html" className="relative px-3 py-2.5 text-bcp-dgray hover:text-bcp-black underline decoration-dotted" title="เปรียบเทียบผลของการล้างกับไม่ล้าง">เปรียบเทียบ ล้าง vs ไม่ล้าง ↗</a>
       </div>
     </header>
 

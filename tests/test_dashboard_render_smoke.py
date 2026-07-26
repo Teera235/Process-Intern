@@ -47,7 +47,7 @@ def _chrome():
     pytest.skip("no Chrome/Chromium binary available")
 
 
-def _dump_dom(url):
+def _dump_dom(url, root_id="root"):
     result = subprocess.run(
         [_chrome(), "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
          "--window-size=1440,1200", "--virtual-time-budget=15000", "--dump-dom", url],
@@ -55,8 +55,8 @@ def _dump_dom(url):
     )
     assert result.returncode == 0, result.stderr[-800:]
     dom = result.stdout
-    match = re.search(r'id="root">', dom)
-    assert match, "no #root element in the rendered DOM"
+    match = re.search(rf'id="{root_id}">', dom)
+    assert match, f"no #{root_id} element in the rendered DOM"
     # Only the RENDERED subtree counts: the page also inlines the component source, so
     # searching the whole document would match strings that were never rendered.
     rendered = dom[match.end():]
@@ -102,6 +102,40 @@ def test_unverified_snapshot_renders_only_the_fail_closed_alert(serve_dashboard,
         assert "NO VERIFIED SNAPSHOT" in root_html
         assert 'role="alert"' in root_html
         assert "cpht-mono-shell" not in root_html
+    finally:
+        run_integrity._status_cache.clear()
+
+
+def test_scenario_workbench_renders_its_sections(serve_dashboard):
+    """The cleaning workbench must show the decision surfaces with real values, and must
+    stamp the do-not-schedule pole while the model gates are failing."""
+    from pipeline.run_integrity import ROOT as REPO_ROOT, published_snapshot_status
+
+    status = published_snapshot_status()
+    if not status["ready"]:
+        pytest.skip("no verified published snapshot in this working copy")
+    if not (REPO_ROOT / "dashboard" / status["snapshot"] / "cleaning_scenarios.json").is_file():
+        pytest.skip("cleaning_scenarios.json not in the published snapshot yet")
+
+    app_html = _dump_dom(serve_dashboard + "scenario.html", root_id="app")
+    for section in ("5 อันดับแรกที่ควรจัดการ", "เปรียบเทียบ CIT: ล้าง vs ไม่ล้าง",
+                    "ผลกระทบเชิงเครือข่าย", "สมการและงานวิจัยอ้างอิง"):
+        assert section in app_html, section
+    assert "INVESTIGATE — DO NOT SCHEDULE" in app_html
+    assert "ไม่พบ snapshot ที่ตรวจสอบได้" not in app_html
+    assert "°C" in app_html and "kW" in app_html          # numbers actually rendered
+
+
+def test_scenario_workbench_fails_closed_without_verification(serve_dashboard, monkeypatch, tmp_path):
+    from pipeline import run_integrity
+
+    monkeypatch.setattr(run_integrity, "POINTER", tmp_path / "current_snapshot.json")
+    run_integrity._status_cache.clear()
+    try:
+        app_html = _dump_dom(serve_dashboard + "scenario.html", root_id="app")
+        assert "ไม่พบ snapshot ที่ตรวจสอบได้" in app_html
+        assert 'role="alert"' in app_html
+        assert "5 อันดับแรกที่ควรจัดการ" not in app_html
     finally:
         run_integrity._status_cache.clear()
 

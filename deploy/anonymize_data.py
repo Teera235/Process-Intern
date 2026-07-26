@@ -125,6 +125,13 @@ def main():
     # raises a ReferenceError instead of rendering. These files contain no plant data.
     if (DASH / 'js').is_dir():
         shutil.copytree(DASH / 'js', DEMO / 'js')
+    # the cleaning-scenario workbench is a separate static page linked from index.html; it reads
+    # the same ./data artifacts, so it needs the same DEMO flag (no backend => no snapshot
+    # verification service, and its data-update actions must stay disabled).
+    if (DASH / 'scenario.html').is_file():
+        scen_html = (DASH / 'scenario.html').read_text(encoding='utf-8')
+        scen_html = scen_html.replace('<body>', '<body>\n<script>window.__DEMO__=true;</script>', 1)
+        (DEMO / 'scenario.html').write_text(scen_html, encoding='utf-8')
 
     # 2) anonymized data
     leaked = []

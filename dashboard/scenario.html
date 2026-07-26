@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>CPHT · เปรียบเทียบ ล้าง vs ไม่ล้าง (Cleaning Scenario Workbench)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+:root{
+  --ink:#141618; --ink-2:#3d4348; --ink-3:#6b7378; --line:#dfe3e6; --line-2:#eef1f3;
+  --bg:#f6f7f8; --card:#ffffff; --brand:#0f5c4a; --brand-2:#0a7d63;
+  --warn:#b45309; --bad:#b42318; --good:#0f7b3f; --accent:#1d4ed8;
+  --radius:12px; --shadow:0 1px 2px rgba(20,22,24,.06),0 8px 24px rgba(20,22,24,.05);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+  font-family:'IBM Plex Sans Thai','Inter',system-ui,sans-serif;font-size:15px;line-height:1.55}
+code,.mono,.num{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-variant-numeric:tabular-nums}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{min-height:44px;font-family:inherit;font-size:14px;cursor:pointer}
+.wrap{max-width:1320px;margin:0 auto;padding:0 20px 64px}
+header.top{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--line)}
+.top-inner{max-width:1320px;margin:0 auto;padding:10px 20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.brand{font-weight:700;font-size:15px;letter-spacing:.01em}
+.brand small{display:block;font-weight:500;color:var(--ink-3);font-size:11.5px;letter-spacing:.02em}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);
+  border-radius:999px;font-size:11.5px;background:#fff;color:var(--ink-2);white-space:nowrap}
+.chip b{font-weight:600}
+.chip.pass{border-color:#bfe3cd;background:#f2fbf5;color:var(--good)}
+.chip.fail{border-color:#f3c6c2;background:#fdf4f3;color:var(--bad)}
+.chip.warn{border-color:#f5dcb6;background:#fffaf1;color:var(--warn)}
+.spacer{flex:1}
+nav.tabs{display:flex;gap:2px;flex-wrap:wrap;border-top:1px solid var(--line-2);
+  max-width:1320px;margin:0 auto;padding:0 20px}
+nav.tabs a{padding:10px 14px;font-size:13.5px;color:var(--ink-3);text-decoration:none;border-bottom:2px solid transparent}
+nav.tabs a[aria-current="page"]{color:var(--ink);border-bottom-color:var(--brand);font-weight:600}
+h1{font-size:22px;margin:26px 0 4px;letter-spacing:-.01em}
+h2{font-size:17px;margin:34px 0 10px;letter-spacing:-.01em}
+h3{font-size:14px;margin:0 0 8px;color:var(--ink-2)}
+p.lead{color:var(--ink-2);margin:0 0 14px;max-width:92ch}
+.grid{display:grid;gap:14px}
+.g-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-5{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media(max-width:1100px){.g-4,.g-5{grid-template-columns:repeat(2,minmax(0,1fr))}.g-3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:720px){.g-2,.g-3,.g-4,.g-5{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow)}
+.kpi .label{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-3);font-weight:600}
+.kpi .value{font-size:26px;font-weight:700;margin-top:4px;letter-spacing:-.02em}
+.kpi .sub{font-size:12px;color:var(--ink-3);margin-top:2px}
+.rank{display:flex;align-items:flex-start;gap:12px}
+.rank .no{flex:none;width:34px;height:34px;border-radius:9px;background:var(--brand);color:#fff;
+  display:grid;place-items:center;font-weight:700}
+.rank .no.dim{background:var(--ink-3)}
+.hx{font-size:17px;font-weight:700}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+.tag{font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--line);color:var(--ink-2);background:#fafbfb}
+.tag.ev{border-color:#cddffb;background:#f4f8ff;color:#1d4ed8}
+.tag.noise,.tag.insuf{border-color:var(--line);background:#f4f5f6;color:var(--ink-3)}
+.metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px;font-size:12.5px}
+.metrics div span{color:var(--ink-3)}
+.why{margin:10px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink-2)}
+.why li{margin:2px 0}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line-2);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--ink-3);background:#fafbfb;font-weight:600}
+td.num,th.num{text-align:right;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr:hover td{background:#fbfcfc}
+.note{font-size:12px;color:var(--ink-3);margin-top:8px;line-height:1.5}
+.bar{height:8px;border-radius:4px;background:var(--line-2);overflow:hidden}
+.bar > i{display:block;height:100%;background:var(--brand-2)}
+.chartbox{position:relative;height:320px}
+.chartbox.sm{height:230px}
+select,input[type=file],input[type=number],input[type=date]{font:inherit;font-size:13.5px;padding:8px 10px;
+  border:1px solid var(--line);border-radius:8px;background:#fff;min-height:44px}
+.btn{border:1px solid var(--ink);background:var(--ink);color:#fff;border-radius:9px;padding:10px 16px;font-weight:600}
+.btn.secondary{background:#fff;color:var(--ink)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.eq{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fbfcfc}
+.eq .name{font-size:12px;font-weight:700;color:var(--ink-2)}
+.eq .formula{font-family:'JetBrains Mono',monospace;font-size:13px;margin:6px 0;color:var(--ink);overflow-x:auto}
+.eq .why2{font-size:12px;color:var(--ink-3)}
+.gate{display:grid;grid-template-columns:minmax(180px,1.2fr) 90px minmax(200px,2fr);gap:8px;
+  padding:9px 0;border-top:1px solid var(--line-2);font-size:12.5px;align-items:center}
+.gate:first-of-type{border-top:0}
+.banner{border:2px solid var(--ink);border-radius:12px;padding:14px 16px;background:#fff}
+.demobar{background:var(--warn);color:#fff;font-size:12px;font-weight:600;text-align:center;padding:6px 16px}
+.banner strong{display:block;font-size:19px;letter-spacing:-.01em;text-transform:uppercase}
+.failclosed{min-height:70vh;display:grid;place-items:center;padding:24px}
+.loading{padding:60px;text-align:center;color:var(--ink-3)}
+footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-3)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app"><div class="loading">กำลังตรวจสอบ snapshot และโหลดข้อมูล…</div></div>
+
+<script>
+/* ─────────────────────────────────────────────────────────────────────────────
+   CPHT Cleaning Scenario Workbench
+   Read-only decision support. Every number rendered here comes from ONE verified
+   immutable snapshot (see /api/snapshot-status); nothing is recomputed in the browser.
+   Concept mirrors HTRI SmartPM's reconciliation / simulation / cleaning comparison view.
+   ───────────────────────────────────────────────────────────────────────────── */
+const DATA = './data';
+/* The anonymized demo build ships static artifacts with no backend, so snapshot verification
+   cannot run there. It is marked DEMO on screen and the data-update actions are disabled;
+   the real deployment always goes through /api/snapshot-status. */
+const DEMO = (typeof window !== 'undefined') && !!window.__DEMO__;
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(+v)) ? '—' : Number(v).toFixed(d);
+const int = v => (v === null || v === undefined || Number.isNaN(+v)) ? '—' : Math.round(v).toLocaleString();
+const money = v => (v === null || v === undefined) ? '—' : (v / 1e6).toFixed(1) + 'M ฿';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function getJSON(name) {
+  const r = await fetch(`${DATA}/${name}?t=${Date.now()}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+  return r.json();
+}
+async function snapshotStatus() {
+  if (DEMO) return { ready: true, demo: true, errors: [], generation_id: 'DEMO', published_at: '' };
+  try {
+    const r = await fetch(`/api/snapshot-status?t=${Date.now()}`, { headers: { Accept: 'application/json' } });
+    if (!r.ok) return { ready: false, errors: [`snapshot verification unavailable: HTTP ${r.status}`] };
+    const j = await r.json();
+    if (!j || typeof j.ready !== 'boolean') return { ready: false, errors: ['unexpected verification payload'] };
+    return j;
+  } catch (e) {
+    return { ready: false, errors: ['ไม่พบบริการตรวจสอบ snapshot — เปิด backend: python backend/server.py'] };
+  }
+}
+
+/* ── fail-closed screen ─────────────────────────────────────────────────────── */
+function failClosed(status, detail) {
+  const errors = (status && status.errors) || (detail ? [detail] : []);
+  document.getElementById('app').innerHTML = `
+  <div class="failclosed"><div class="banner" role="alert" aria-live="assertive" style="max-width:760px">
+    <div class="note" style="margin:0 0 6px">READ-ONLY DECISION SUPPORT</div>
+    <strong>⛔ ไม่พบ snapshot ที่ตรวจสอบได้ — ไม่แสดงผลวิเคราะห์</strong>
+    <p class="lead" style="margin-top:10px">ทุกตัวเลขถูกระงับไว้ทั้งหมด เพราะไม่สามารถยืนยัน pointer / manifest /
+      SHA-256 / generation ของ generation ที่เผยแพร่ได้ — สถานะนี้คือ <b>INVESTIGATE — DO NOT SCHEDULE</b></p>
+    <ul class="why">${errors.map(e => `<li><code>${esc(e)}</code></li>`).join('')}</ul>
+    <pre class="eq formula" style="margin-top:12px">python pipeline/run_all.py
+python backend/server.py</pre>
+    <button class="btn" onclick="location.reload()">ตรวจสอบสถานะอีกครั้ง</button>
+  </div></div>`;
+}
+
+/* ── small render helpers ──────────────────────────────────────────────────── */
+const evTag = ev => {
+  const map = {
+    CANDIDATE_INVESTIGATE: ['ev', 'ควรตรวจสอบ (candidate)'],
+    WITHIN_NOISE: ['noise', 'ยังอยู่ในช่วง noise'],
+    INSUFFICIENT_EVIDENCE: ['insuf', 'หลักฐานไม่พอ'],
+    STABLE: ['', 'เสถียร'], PROJECTED_CROSSING: ['ev', 'คาดข้ามเกณฑ์']
+  };
+  const [cls, label] = map[ev] || ['', ev || 'ไม่ระบุ'];
+  return `<span class="tag ${cls}">${esc(label)}</span>`;
+};
+const effortLabel = t => ({ SWAP_CAPABLE: 'สลับเชลล์ได้', ONLINE_FULL: 'ล้างออนไลน์ได้',
+  ONLINE_PARTIAL: 'ล้างออนไลน์บางส่วน', TAM_ONLY: 'รอ TAM' }[t] || t || '—');
+
+function gateRow(name, passed, detail) {
+  const cls = passed === true ? 'pass' : passed === false ? 'fail' : 'warn';
+  const text = passed === true ? 'PASS' : passed === false ? 'FAIL' : 'N/A';
+  return `<div class="gate"><strong>${esc(name)}</strong>
+    <span class="chip ${cls}"><b>${text}</b></span>
+    <span class="note" style="margin:0">${esc(detail || '')}</span></div>`;
+}
+
+/* ── charts ────────────────────────────────────────────────────────────────── */
+const CHART_BASE = {
+  responsive: true, maintainAspectRatio: false, animation: false,
+  interaction: { mode: 'index', intersect: false },
+  plugins: { legend: { labels: { boxWidth: 12, font: { size: 11 } } } },
+  scales: {
+    x: { grid: { color: '#eef1f3' }, ticks: { color: '#6b7378', font: { size: 10 }, maxTicksLimit: 12 } },
+    y: { grid: { color: '#eef1f3' }, ticks: { color: '#6b7378', font: { size: 10 } } }
+  }
+};
+let charts = {};
+function drawChart(id, config) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart(el, config);
+}
+
+function citCompareChart(scen) {
+  const ns = scen.network_scenarios || {};
+  drawChart('citChart', {
+    type: 'line',
+    data: {
+      labels: ns.dates || [],
+      datasets: [
+        { label: 'ไม่ล้าง (do nothing)', data: ns.no_clean_cit_C || [], borderColor: '#b42318',
+          backgroundColor: 'rgba(180,35,24,.08)', borderWidth: 2, pointRadius: 0, fill: true, tension: .15 },
+        { label: 'ทำตามแผนล้าง (scheduler)', data: ns.with_plan_cit_C || [], borderColor: '#0f5c4a',
+          backgroundColor: 'rgba(15,92,74,.10)', borderWidth: 2.5, pointRadius: 0, fill: true, tension: .1 },
+        { label: 'เป้า CIT', data: (ns.dates || []).map(() => scen.plant?.cit_target_C ?? null),
+          borderColor: '#6b7378', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: false }
+      ]
+    },
+    options: { ...CHART_BASE, scales: { ...CHART_BASE.scales,
+      y: { ...CHART_BASE.scales.y, title: { display: true, text: 'CIT (°C)', color: '#6b7378' } } } }
+  });
+}
+
+function hxChart(row) {
+  const s = row.scenarios || {};
+  drawChart('hxChart', {
+    type: 'line',
+    data: {
+      labels: (s.days || []).map(d => `d+${d}`),
+      datasets: [
+        { label: 'U/Ud — ไม่ล้าง', data: s.no_clean_u_relative || [], borderColor: '#b42318',
+          borderWidth: 2, pointRadius: 0, tension: .1 },
+        { label: 'U/Ud — ล้างตามแผน', data: s.with_clean_u_relative || [], borderColor: '#0f5c4a',
+          borderWidth: 2.5, pointRadius: 0, tension: .05 },
+        { label: 'เกณฑ์ล้าง', data: (s.days || []).map(() => row.now?.u_trigger ?? null),
+          borderColor: '#6b7378', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0 }
+      ]
+    },
+    options: { ...CHART_BASE, scales: { ...CHART_BASE.scales,
+      y: { ...CHART_BASE.scales.y, title: { display: true, text: 'U/Ud (relative)', color: '#6b7378' } } } }
+  });
+  drawChart('deficitChart', {
+    type: 'line',
+    data: {
+      labels: (s.days || []).map(d => `d+${d}`),
+      datasets: [
+        { label: 'CIT ที่เสียไป — ไม่ล้าง (°C)', data: s.no_clean_cit_deficit_C || [], borderColor: '#b45309',
+          backgroundColor: 'rgba(180,83,9,.10)', borderWidth: 2, pointRadius: 0, fill: true, tension: .1 },
+        { label: 'CIT ที่เสียไป — ล้างตามแผน (°C)', data: s.with_clean_cit_deficit_C || [], borderColor: '#0a7d63',
+          backgroundColor: 'rgba(10,125,99,.10)', borderWidth: 2.5, pointRadius: 0, fill: true, tension: .05 }
+      ]
+    },
+    options: { ...CHART_BASE }
+  });
+}
+
+/* ── sections ─────────────────────────────────────────────────────────────── */
+function headerHTML(scen, status) {
+  const g = scen.gates || {};
+  const chips = [
+    `<span class="chip"><b>generation</b> <code>${esc(status.generation_id || '—')}</code></span>`,
+    `<span class="chip"><b>data as of</b> <code>${esc(scen.data_as_of || '—')}</code></span>`,
+    `<span class="chip warn"><b>${esc(scen.method_status || 'CANDIDATE')}</b></span>`,
+    `<span class="chip ${g.network_validation_passed ? 'pass' : 'fail'}">network gate</span>`,
+    `<span class="chip ${g.cleaning_event_validation_passed ? 'pass' : 'fail'}">cleaning efficacy</span>`,
+    `<span class="chip ${g.scheduler_replacement_allowed ? 'pass' : 'fail'}">scheduler replacement</span>`
+  ].join('');
+  const demoBar = DEMO ? `<div class="demobar" role="note">DEMO · ข้อมูลจำลอง (anonymized) —
+    tag และค่าทั้งหมดถูกแทนด้วยค่าสุ่ม ไม่ใช่ข้อมูลจริงของโรงงาน · ปิดการอัปโหลด/รัน pipeline</div>` : '';
+  return `${demoBar}<header class="top">
+    <div class="top-inner">
+      <div class="brand">CPHT Cleaning Scenario Workbench
+        <small>Plant 3 TPU · เปรียบเทียบ “ล้าง” กับ “ไม่ล้าง” บนโครงข่าย preheat · READ-ONLY</small></div>
+      <span class="spacer"></span>${chips}
+    </div>
+    <nav class="tabs" aria-label="ส่วนต่าง ๆ ของหน้า">
+      <a href="./index.html">← กลับแดชบอร์ดหลัก</a>
+      <a href="#top5" aria-current="page">5 อันดับแนะนำ</a>
+      <a href="#compare">ล้าง vs ไม่ล้าง</a>
+      <a href="#perhx">ผลต่อ Q และ U</a>
+      <a href="#network">ผลกระทบเชิงเครือข่าย</a>
+      <a href="#update">อัปเดตข้อมูล</a>
+      <a href="#basis">สมการและงานวิจัยอ้างอิง</a>
+    </nav></header>`;
+}
+
+function kpiHTML(scen) {
+  const p = scen.plant || {}, ns = scen.network_scenarios || {}, e = scen.economics_totals || {};
+  const cards = [
+    ['CIT ปัจจุบัน', `${fmt(p.cit_now_C, 1)} °C`, `เป้า ${fmt(p.cit_target_C, 1)} °C · ขาด ${fmt(p.cit_headroom_C, 1)} °C`],
+    ['ถ้าไม่ล้างเลย 1 ปี', `−${fmt(ns.no_clean_loss_1yr_C, 1)} °C`, `อัตราเสื่อมรวม ${fmt(ns.total_cit_decay_C_per_day, 3)} °C/วัน`],
+    ['ค่าที่ป้องกันได้', money(e.defensible_saving_thb_yr), `≤ ${fmt(e.defensible_cit_gain_C, 1)} °C (จำกัดด้วย headroom/joint)`],
+    ['ช่วงประหยัด P10–P90', `${money(e.saving_p10)} – ${money(e.saving_p90)}`, `ผลบวกต่อ HX ${money(e.additive_saving_thb_yr)} = ขอบบน`]
+  ];
+  return `<div class="grid g-4">${cards.map(([l, v, s]) => `<div class="card kpi">
+      <div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('')}</div>`;
+}
+
+function top5HTML(scen) {
+  const rows = scen.top5 || [];
+  const pole = (scen.gates || {}).overall_acceptance_passed ? 'CANDIDATE — เตรียมชุดหลักฐานเสนอวิศวกร'
+                                                            : 'INVESTIGATE — DO NOT SCHEDULE';
+  const cards = rows.map(r => `<article class="card">
+    <div class="rank">
+      <div class="no ${r.evidence_status === 'CANDIDATE_INVESTIGATE' ? '' : 'dim'}">${r.rank}</div>
+      <div style="min-width:0">
+        <div class="hx">${esc(r.HX)}</div>
+        <div class="badges">${evTag(r.evidence_status)}<span class="tag">${esc(effortLabel(r.effort_tier))}</span>
+          ${r.next_plan_date ? `<span class="tag">แผน ${esc(r.next_plan_date)}</span>` : ''}</div>
+        <div class="metrics">
+          <div><span>ΔCIT ที่คืนได้</span><br><b class="num">${fmt(r.cit_gain_C, 2)} °C</b>
+            <span class="num">${r.cit_gain_p10_C != null ? ` (${fmt(r.cit_gain_p10_C, 1)}–${fmt(r.cit_gain_p90_C, 1)})` : ''}</span></div>
+          <div><span>ΔQ ที่คืนได้</span><br><b class="num">${int(r.duty_recovery_kW)} kW</b></div>
+          <div><span>ประหยัด/ปี</span><br><b class="num">${money(r.saving_thb_yr)}</b>
+            <span class="num">${r.saving_thb_yr_p10 != null ? ` (${money(r.saving_thb_yr_p10)}–${money(r.saving_thb_yr_p90)})` : ''}</span></div>
+          <div><span>ค่าล้าง / คืนทุน</span><br><b class="num">${int(r.cleaning_cost_thb)} ฿</b>
+            <span class="num">${r.payback_days != null ? ` · ${fmt(r.payback_days, 1)} วัน` : ''}</span></div>
+        </div>
+        <ul class="why">${(r.why || []).map(w => `<li>${esc(w)}</li>`).join('') || '<li>ไม่มีเหตุผลประกอบที่คำนวณได้</li>'}</ul>
+        <div class="note"><b>ข้อเสนอ:</b> ${esc(r.action)}</div>
+      </div>
+    </div></article>`).join('');
+  const alt = (scen.alternate_terminal_scenarios || []).map(a =>
+    `<li><b>${esc(a.HX)}</b> (${esc(a.terminal_role)}) ΔCIT ${fmt(a.cit_gain_network_C, 2)} °C — ${esc(a.note)}</li>`).join('');
+  return `<section id="top5"><h2>5 อันดับแรกที่ควรจัดการ</h2>
+    <p class="lead">จัดอันดับจาก ΔCIT และ ΔQ ที่คำนวณได้ ถ่วงด้วยระดับหลักฐาน (evidence status) และความยากของการล้าง
+      (สลับเชลล์ / ออนไลน์ / รอ TAM) — ไม่ใช่คำสั่งล้าง ทุกข้อต้องผ่านการอนุมัติของวิศวกรก่อน</p>
+    <div class="banner" style="margin-bottom:14px"><div class="note" style="margin:0">สถานะการตัดสินใจของระบบ</div>
+      <strong>${esc(pole)}</strong></div>
+    <div class="grid g-2">${cards}</div>
+    ${alt ? `<div class="card" style="margin-top:14px"><h3>เชลล์สำรอง (alternate terminal)</h3>
+      <ul class="why">${alt}</ul></div>` : ''}</section>`;
+}
+
+function compareHTML(scen) {
+  const ns = scen.network_scenarios || {}, e = scen.economics_totals || {};
+  const events = (ns.clean_events || []).slice(0, 14).map(ev => `<tr>
+      <td>${esc(ev.date || '')}</td><td>${esc(ev.HX || ev.hx || '')}</td>
+      <td class="num">${fmt(ev.cit_gain_C, 2)}</td>
+      <td class="note" style="margin:0">${esc(ev.cit_gain_basis || 'ยังไม่มีค่าที่คำนวณได้')}</td></tr>`).join('');
+  return `<section id="compare"><h2>เปรียบเทียบ CIT: ล้าง vs ไม่ล้าง</h2>
+    <p class="lead">${esc(ns.method || '')}</p>
+    <div class="card"><div class="chartbox"><canvas id="citChart" aria-label="กราฟเปรียบเทียบ CIT" role="img"></canvas></div>
+      <div class="note">เส้นแดง = ปล่อยให้ตะกรันสะสมต่อ · เส้นเขียว = ทำตามแผนล้างของ scheduler (มีข้อจำกัดจำนวนครั้ง/ปี, TAM, ทีมล้าง)
+        · เส้นประ = เป้า CIT · ทั้งสองเส้นเริ่มจาก CIT ที่วัดได้วันนี้เพื่อให้เทียบกันได้ตรง ๆ</div></div>
+    <div class="grid g-3" style="margin-top:14px">
+      <div class="card kpi"><div class="label">ส่วนต่าง ณ สิ้นปี</div>
+        <div class="value">${fmt((ns.with_plan_cit_C || []).slice(-1)[0] - (ns.no_clean_cit_C || []).slice(-1)[0], 1)} °C</div>
+        <div class="sub">แผน ${fmt((ns.with_plan_cit_C || []).slice(-1)[0], 1)} °C เทียบ ไม่ล้าง ${fmt((ns.no_clean_cit_C || []).slice(-1)[0], 1)} °C</div></div>
+      <div class="card kpi"><div class="label">ผลบวกต่อ HX (ขอบบน)</div>
+        <div class="value">${fmt(e.additive_cit_gain_C, 1)} °C</div>
+        <div class="sub">joint simulation ${e.joint_simulation ? fmt(e.joint_simulation.joint_cit_recovery_c, 1) + ' °C ที่ k=' + e.joint_simulation.k : '—'}</div></div>
+      <div class="card kpi"><div class="label">จำนวนครั้งที่ล้างใน 1 ปี (ตามแผน)</div>
+        <div class="value">${(ns.clean_events || []).length}</div>
+        <div class="sub">จากตัวจัดตารางเดิม ยังไม่ใช่แผนที่อนุมัติ</div></div>
+    </div>
+    ${events ? `<div class="card" style="margin-top:14px"><h3>เหตุการณ์ล้างในแผน (12 เดือนข้างหน้า)</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>วันที่</th><th>HX</th>
+        <th class="num">ΔCIT ที่คาดของ HX นั้น (°C)</th><th>ที่มาของค่า</th></tr></thead>
+      <tbody>${events}</tbody></table></div></div>` : ''}</section>`;
+}
+
+function perHXHTML(scen) {
+  const rows = (scen.per_hx || []);
+  const options = rows.map(r => `<option value="${esc(r.HX)}">${esc(r.HX)}${r.terminal_role ? ' · ' + esc(r.terminal_role) : ''}</option>`).join('');
+  const table = rows.map(r => {
+    const n = r.now || {}, rc = r.recovery || {};
+    return `<tr><td><b>${esc(r.HX)}</b><br><span class="note" style="margin:0">${esc(r.branch || '')} ${esc(r.hot_stream || '')}</span></td>
+      <td>${evTag((r.gates || {}).evidence_status)}</td>
+      <td class="num">${fmt(n.u_relative, 3)}</td><td class="num">${fmt(n.condition_factor, 3)}</td>
+      <td class="num">${fmt(n.dT_observed_C, 1)}</td><td class="num">${fmt(n.dT_clean_model_C, 1)}</td>
+      <td class="num">${fmt(n.dT_gap_C, 1)}</td>
+      <td class="num">${int(n.Q_kW)}</td><td class="num">${int(n.Q_gap_kW)}</td>
+      <td class="num">${fmt(rc.cit_gain_network_C ?? rc.cit_gain_economics_C, 2)}</td>
+      <td class="num">${money(rc.saving_thb_yr)}</td></tr>`;
+  }).join('');
+  return `<section id="perhx"><h2>ผลของการล้างต่อ Q และ U ของแต่ละ HX</h2>
+    <p class="lead">เลือกอุปกรณ์เพื่อดูเส้นทาง U/Ud และ CIT ที่เสียไป ทั้งกรณีปล่อยไว้และล้างตามแผน · ตารางด้านล่างคือสถานะปัจจุบันทุกตัว
+      (ΔT ที่วัดได้ เทียบ ΔT ที่โมเดลสภาพสะอาดทำนาย และ duty ที่หายไป)</p>
+    <div class="card">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <label for="hxSel"><b>เลือก HX</b></label>
+        <select id="hxSel" aria-label="เลือก heat exchanger">${options}</select>
+        <span id="hxSummary" class="note" style="margin:0"></span>
+      </div>
+      <div class="grid g-2">
+        <div><h3>U/Ud (relative performance)</h3><div class="chartbox sm"><canvas id="hxChart" role="img" aria-label="กราฟ U/Ud"></canvas></div></div>
+        <div><h3>CIT ที่เสียไปจากอุปกรณ์นี้ (°C)</h3><div class="chartbox sm"><canvas id="deficitChart" role="img" aria-label="กราฟ CIT deficit"></canvas></div></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>สถานะทุกอุปกรณ์ (ณ ข้อมูลล่าสุด)</h3>
+      <div style="overflow-x:auto"><table><thead><tr>
+        <th>HX</th><th>หลักฐาน</th><th class="num">U/Ud</th><th class="num">c</th>
+        <th class="num">ΔT วัดได้</th><th class="num">ΔT สะอาด</th><th class="num">ΔT ที่หาย</th>
+        <th class="num">Q (kW)</th><th class="num">ΔQ ที่คืนได้</th><th class="num">ΔCIT (°C)</th><th class="num">ประหยัด/ปี</th>
+      </tr></thead><tbody>${table}</tbody></table></div>
+      <div class="note">c = condition factor = ΔT วัดได้ / ΔT สะอาด (โมเดล) · ΔQ = ṁ·Cp·(ΔT สะอาด − ΔT วัดได้)
+        · ค่าว่างหมายถึงข้อมูลไม่พอสำหรับคำนวณ ไม่ใช่ศูนย์</div></div></section>`;
+}
+
+function networkHTML(scen) {
+  const net = scen.network || {};
+  const branches = Object.entries(net.branches || {}).map(([name, b]) => `<div class="card">
+      <h3>${esc(name)}</h3>
+      <div class="mono" style="font-size:12.5px;line-height:1.8">${(b.order || []).map(esc).join(' → ')} → <b>MIX</b> → ${esc(net.active_terminal || '')} → F101</div>
+      <div class="note">flow ${int(b.flow_m3_h)} m³/h · outlet ${fmt(b.outlet_c, 1)} °C</div></div>`).join('');
+  const joint = (net.joint_cumulative || []).map(r => `<tr>
+      <td class="num">${r.k}</td><td class="mono" style="font-size:11.5px">${(r.hx_set || []).map(esc).join(', ')}</td>
+      <td class="num">${fmt(r.joint_cit_recovery_c, 2)}</td><td class="num">${fmt(r.additive_sum_c, 2)}</td>
+      <td class="num">${fmt(r.interaction_c, 2)}</td>
+      <td class="num">${r.additive_overstatement_pct != null ? fmt(r.additive_overstatement_pct, 1) + '%' : '—'}</td>
+      <td>${r.monotonic_vs_previous === false ? '<span class="chip fail">ไม่ monotonic</span>' : '<span class="chip pass">ok</span>'}</td></tr>`).join('');
+  const cascade = Object.entries(net.cascade || {}).map(([hx, c]) => `<tr><td><b>${esc(hx)}</b></td>
+      <td>${esc(c.branch)} · ตำแหน่งที่ ${c.position}</td>
+      <td class="mono" style="font-size:11.5px">${(c.downstream || []).map(esc).join(' → ') || '— (ตัวท้ายของสาย)'} → MIX → ${esc(c.terminal_next || '')}</td></tr>`).join('');
+  const js = net.joint_status || {};
+  return `<section id="network"><h2>ผลกระทบเชิงเครือข่าย: ล้างตัวนี้แล้วกระทบใคร</h2>
+    <p class="lead">เทรน preheat ต่ออนุกรม การล้าง HX หนึ่งตัวยกอุณหภูมิขาเข้าของทุกตัวที่อยู่ถัดไป ทำให้ ΔT ที่ตัวถัดไปทำได้ลดลง
+      ผลรวมของค่าเดี่ยวจึงนับความร้อนซ้ำ ต้องใช้การจำลองพร้อมกัน (joint simulation)</p>
+    <div class="grid g-3">${branches}</div>
+    <div class="card" style="margin-top:14px"><h3>ผลบวก เทียบ การจำลองพร้อมกัน</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th class="num">k</th><th>ชุด HX</th>
+        <th class="num">joint ΔCIT</th><th class="num">ผลบวก</th><th class="num">interaction</th>
+        <th class="num">ผลบวกเกินจริง</th><th>ตรวจฟิสิกส์</th></tr></thead><tbody>${joint || '<tr><td colspan="7">NO DATA</td></tr>'}</tbody></table></div>
+      <div class="note">basis: ${esc(js.counterfactual_basis || '—')} · ${esc(js.note || '')}</div></div>
+    <div class="card" style="margin-top:14px"><h3>ลำดับผลกระทบ (cascade)</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>ล้างตัวนี้</th><th>ตำแหน่งในสาย</th><th>กระทบตัวถัดไป</th></tr></thead>
+      <tbody>${cascade}</tbody></table></div></div></section>`;
+}
+
+function gatesHTML(scen) {
+  const g = scen.gates || {};
+  return `<section id="gates"><h2>ด่านตรวจของโมเดล (ต้องผ่านก่อนใช้จัดแผนจริง)</h2>
+    <div class="card">
+      ${gateRow('Network reconstruction (unanchored)', g.network_validation_passed, 'ตรวจว่าการไล่อุณหภูมิตามท่อสร้าง CIT ที่วัดได้จริงหรือไม่')}
+      ${gateRow('ประสิทธิผลการล้าง (confirmed events)', g.cleaning_event_validation_passed, 'เทียบ ΔCIT ที่ทำนายกับที่วัดได้จากเหตุการณ์ล้างจริง')}
+      ${gateRow('ความครอบคลุมของโมเดลต่อ HX', g.model_coverage_passed, 'จำนวนอุปกรณ์ที่โมเดลผ่านเกณฑ์')}
+      ${gateRow('การยอมรับโดยรวม', g.overall_acceptance_passed, 'ต้องผ่านทุกด่านข้างต้น')}
+      ${gateRow('อนุญาตให้แทนตัวจัดตารางเดิม', g.scheduler_replacement_allowed, 'ยังคงใช้ตัวจัดตารางเดิมเป็นหลัก')}
+      <div class="note">ทุกด่านคำนวณใหม่ทุกครั้งที่รัน pipeline และเผยแพร่พร้อม generation เดียวกันกับตัวเลขบนหน้านี้</div>
+    </div></section>`;
+}
+
+function updateHTML(scen) {
+  if (DEMO) {
+    return `<section id="update"><h2>อัปเดตข้อมูล เพื่อดูสถานะปัจจุบันและอนาคต</h2>
+      <div class="banner"><div class="note" style="margin:0">DEMO · ข้อมูลจำลอง (anonymized)</div>
+        <strong>ปิดการอัปโหลดและการรัน pipeline ในโหมดนี้</strong>
+        <p class="lead" style="margin-top:8px">ในระบบจริง หน้านี้จะตรวจ tag ของไฟล์ใหม่เป็น preview แล้วสั่งรัน pipeline
+          ตัวเลขบนหน้าจอจะเปลี่ยนเมื่อ generation ใหม่ผ่านด่านตรวจสอบและถูกเผยแพร่เท่านั้น</p></div>
+      <div class="card" style="margin-top:14px"><h3>สมมติฐานที่ใช้ในหน้านี้</h3>
+        <ul class="why">${(scen.assumptions || []).map(a => `<li>${esc(a)}</li>`).join('')}</ul></div></section>`;
+  }
+  return `<section id="update"><h2>อัปเดตข้อมูล เพื่อดูสถานะปัจจุบันและอนาคต</h2>
+    <p class="lead">ไฟล์ที่อัปโหลดจะถูกตรวจ tag ที่จำเป็นและแสดงผลเป็น <b>preview</b> เท่านั้น
+      ตัวเลขที่หน้าจอใช้จะเปลี่ยนเมื่อ pipeline รันครบและผ่านด่านตรวจสอบแล้วเท่านั้น (immutable snapshot ใหม่)</p>
+    <div class="grid g-2">
+      <div class="card"><h3>1) ตรวจไฟล์ข้อมูลใหม่ (preview)</h3>
+        <input type="file" id="upFile" accept=".xlsx,.xls,.csv" aria-label="เลือกไฟล์ข้อมูลกระบวนการ"/>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn secondary" id="btnPreview">ตรวจไฟล์และดู preview</button></div>
+        <div class="note" id="previewMsg">ยังไม่ได้เลือกไฟล์</div></div>
+      <div class="card"><h3>2) รัน pipeline เต็มเพื่อเผยแพร่ generation ใหม่</h3>
+        <p class="note" style="margin-top:0">ใช้เวลาราว 5–8 นาที · ถ้ามีขั้นตอนใดล้ม ระบบจะไม่เผยแพร่ และหน้าจอยังใช้ generation เดิม</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn" id="btnRunFull">รัน pipeline เต็ม</button>
+          <button class="btn secondary" id="btnRefresh">โหลดสถานะ/ข้อมูลใหม่</button></div>
+        <div class="note" id="runMsg"></div></div>
+    </div>
+    <div class="card" style="margin-top:14px"><h3>สมมติฐานที่ใช้ในหน้านี้</h3>
+      <ul class="why">${(scen.assumptions || []).map(a => `<li>${esc(a)}</li>`).join('')}</ul></div></section>`;
+}
+
+function basisHTML(scen) {
+  const b = scen.basis || {};
+  const eqs = (b.equations || []).map(e => `<div class="eq">
+      <div class="name">${esc(e.label)}</div>
+      <div class="formula">${esc(e.latex)}</div>
+      <div class="why2">${esc(e.note)}</div></div>`).join('');
+  const refs = (b.references || []).map(r => `<tr><td><b>${esc(r.title)}</b><br>
+      <span class="note" style="margin:0">${esc(r.authors)}</span></td>
+      <td>${esc(r.use)}</td><td class="mono" style="font-size:11px">${esc(r.file)}</td></tr>`).join('');
+  return `<section id="basis"><h2>สมการและงานวิจัยอ้างอิง</h2>
+    <p class="lead">${esc(b.note || '')}</p>
+    <div class="grid g-2">${eqs}</div>
+    <div class="card" style="margin-top:14px"><h3>เอกสารอ้างอิง</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>งานวิจัย/เอกสาร</th><th>ใช้ทำอะไรในระบบนี้</th><th>ไฟล์</th></tr></thead>
+      <tbody>${refs}</tbody></table></div>
+      <div class="note">แบบจำลองอัตราการเกิดตะกรันเชิงกลไก (Ebert–Panchal ที่มี threshold ขึ้นกับ film temperature และ wall shear)
+        ใช้เป็นกรอบอธิบายพฤติกรรม ไม่ได้ใช้ค่าพารามิเตอร์เฉพาะโรงงานเพราะยังไม่ผ่านการอนุมัติ ระบบจึงใช้อัตราที่วัดได้จากรอบเดินเครื่องจริง</div>
+    </div></section>`;
+}
+
+/* ── wiring ───────────────────────────────────────────────────────────────── */
+function bindPerHX(scen) {
+  const sel = document.getElementById('hxSel');
+  const summary = document.getElementById('hxSummary');
+  const rows = scen.per_hx || [];
+  const render = () => {
+    const row = rows.find(r => r.HX === sel.value) || rows[0];
+    if (!row) return;
+    hxChart(row);
+    const n = row.now || {}, f = row.fouling || {};
+    summary.innerHTML = `U/Ud <b class="num">${fmt(n.u_relative, 3)}</b> · เกณฑ์ ${fmt(n.u_trigger, 2)}
+      · อัตราเสื่อม ${fmt(f.u_rate_per_day * 1000, 2)} ×10⁻³/วัน · CIT ${fmt(f.cit_rate_C_per_day, 4)} °C/วัน
+      · แผนล้างถัดไป ${esc(f.next_plan_date || '—')} (d+${f.clean_day_offset ?? '—'})`;
+  };
+  sel.addEventListener('change', render);
+  const preferred = (scen.top5 || [])[0];
+  if (preferred) sel.value = preferred.HX;
+  render();
+}
+
+function bindUpdate() {
+  if (DEMO) return;                       // controls are not rendered in the demo build
+  const previewMsg = document.getElementById('previewMsg');
+  const runMsg = document.getElementById('runMsg');
+  document.getElementById('btnPreview').addEventListener('click', async () => {
+    const file = document.getElementById('upFile').files[0];
+    if (!file) { previewMsg.textContent = 'กรุณาเลือกไฟล์ก่อน'; return; }
+    previewMsg.textContent = 'กำลังตรวจไฟล์…';
+    try {
+      const r = await fetch('/api/run', { method: 'POST', body: file,
+        headers: { 'X-Filename': file.name, 'X-Params': '{}' } });
+      const j = await r.json().catch(() => ({}));
+      previewMsg.textContent = r.ok ? `${j.message || 'ตรวจไฟล์แล้ว'} · ${j.note || ''}`
+                                    : `ไม่สำเร็จ: ${j.error || r.status}${j.missing_tags ? ' — ขาด: ' + j.missing_tags.join(', ') : ''}`;
+    } catch (e) { previewMsg.textContent = 'ไม่สำเร็จ: ' + e.message; }
+  });
+  document.getElementById('btnRunFull').addEventListener('click', async () => {
+    runMsg.textContent = 'กำลังสั่งรัน pipeline…';
+    try {
+      const r = await fetch('/api/run-full', { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      runMsg.textContent = r.ok ? `${j.message || 'เริ่มแล้ว'} — ${j.note || 'เมื่อเสร็จให้กดโหลดสถานะใหม่'}`
+                                : `ไม่สำเร็จ: ${j.error || r.status}`;
+    } catch (e) { runMsg.textContent = 'ไม่สำเร็จ: ' + e.message; }
+  });
+  document.getElementById('btnRefresh').addEventListener('click', () => location.reload());
+}
+
+async function main() {
+  const status = await snapshotStatus();
+  if (!status.ready) return failClosed(status);
+  let scen;
+  try {
+    scen = await getJSON('cleaning_scenarios.json');
+  } catch (e) {
+    return failClosed(null, `โหลด cleaning_scenarios.json ไม่ได้ (${e.message}) — artifact นี้ต้องมาจาก pipeline ที่รันครบ`);
+  }
+  document.getElementById('app').innerHTML =
+    headerHTML(scen, status) +
+    `<main class="wrap">
+      <h1>เปรียบเทียบผลของการล้าง Heat Exchanger บนโครงข่าย CPHT</h1>
+      <p class="lead">หน้านี้ตอบสามคำถามของวิศวกร: ถ้า <b>ไม่ล้าง</b> CIT จะเป็นอย่างไร · ถ้า <b>ล้างตามแผน</b> จะได้ CIT และ Q กลับมาเท่าไร ·
+        และการล้างแต่ละตัว <b>กระทบตัวถัดไปในสาย</b> อย่างไร ทุกค่ามาจาก generation ที่ตรวจสอบแล้วชุดเดียว</p>
+      ${kpiHTML(scen)}
+      ${top5HTML(scen)}
+      ${compareHTML(scen)}
+      ${perHXHTML(scen)}
+      ${networkHTML(scen)}
+      ${gatesHTML(scen)}
+      ${updateHTML(scen)}
+      ${basisHTML(scen)}
+      <footer>generation <code>${esc(status.generation_id || '')}</code> · published <code>${esc(status.published_at || '')}</code>
+        · ข้อมูลถึง <code>${esc(scen.data_as_of || '')}</code> · READ-ONLY decision support — ไม่มีการเขียนค่ากลับไปที่ DCS
+        และทุกผลลัพธ์เป็น CANDIDATE จนกว่าวิศวกรผู้รับผิดชอบจะอนุมัติ</footer>
+    </main>`;
+  citCompareChart(scen);
+  bindPerHX(scen);
+  bindUpdate();
+}
+main();
+</script>
+</body>
+</html>

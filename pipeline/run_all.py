@@ -149,6 +149,9 @@ POST = [
     # last: needs forecast_6mo.json (notebook 10, CHAIN) + end_of_run/rul/propagation_models.json
     # (phm_analysis.py/export_end_of_run.py, earlier in POST) to already exist (ข้อ 4).
     ('canonical forecast consolidation', [sys.executable, str(REPO / 'pipeline' / 'build_canonical_forecast.py')]),
+    # last: consumes end_of_run/hybrid network/plan/economics/cit_simulation of THIS run to build
+    # the clean-vs-no-clean comparison surface (dashboard/scenario.html).
+    ('cleaning scenarios (clean vs no-clean)', [sys.executable, str(REPO / 'pipeline' / 'export_cleaning_scenarios.py')]),
 ]
 
 BACKUP_CSVS = ['Process_information_cleaned.csv', 'Process_information_with_crude.csv',
